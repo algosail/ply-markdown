@@ -1,0 +1,766 @@
+'' Safe Markdown and [[wikilink]] AST parser.
+'' Produces pure Inline and Block values with URL safety checks and zero DOM dependencies.
+
+(
+  Inline, Plain, Italic, Strong, Code, Link, WikiLink,
+  Block, Heading, Paragraph, ListBlock, Quote, Fence, Rule,
+  safeHref, parseInline, parseMarkdown
+) @
+
+"@plylang/prelude" (
+  equal, notEqual, lt, between, and, or, not,
+  add, inc, concat, append, map, size, isEmpty, show
+) ~
+"@plylang/maybe" ( Maybe, Just, Nothing, isNothing, maybe, fromMaybe, whenMaybe ) ~
+"@plylang/arrays" ( index, slice .arrSlice ) ~
+"@plylang/strings" (
+  length, lines, slice, skip, trim, startsWith, stripPrefix,
+  contains, indexOf, charAt, joinWith, replaceAll
+) ~
+"@plylang/recursion" ( while ) ~
+
+'' Inline span inside a Markdown block.
+.Inline (
+    Plain Str
+  | Italic Str
+  | Strong Str
+  | Code Str
+  | Link .text Str .href Str
+  | WikiLink .target Str .label Str
+) ;
+
+'' Block-level Markdown element.
+.Block (
+    Heading .level Num .spans ( Array Inline )
+  | Paragraph ( Array Inline )
+  | ListBlock .ordered Bool .rows ( Array ( Array Inline ) )
+  | Quote ( Array Inline )
+  | Fence .lang Str .code Str
+  | Rule
+) ;
+
+.Scan ( Scan
+  .source Str
+  .at Num
+  .text Str
+  .spans ( Array Inline )
+) ;
+
+.Attempt ( Attempt
+  .scan Scan
+  .mark Str
+  .build ( Str -- Inline )
+) ;
+
+.Hats ( Hats
+  .line Str
+  .n Num
+) ;
+
+.Item (
+    Unordered Str
+  | Ordered Str
+  | Bare
+) ;
+
+.Cursor ( Cursor
+  .line Str
+  .at Num
+) ;
+
+.Read ( Read
+  .block Block
+  .next Num
+) ;
+
+.Doc ( Doc
+  .lines ( Array Str )
+  .at Num
+  .blocks ( Array Block )
+) ;
+
+.Run ( Run
+  .lines ( Array Str )
+  .at Num
+) ;
+
+.CodeRun ( CodeRun
+  .lines ( Array Str )
+  .lang Str
+  .from Num
+  .at Num
+) ;
+
+.QuoteRun ( QuoteRun
+  .lines ( Array Str )
+  .at Num
+  .parts ( Array Str )
+) ;
+
+.Roll ( Roll
+  .lines ( Array Str )
+  .at Num
+  .ordered Bool
+  .rows ( Array ( Array Inline ) )
+) ;
+
+.LinkCut ( LinkCut
+  .scan Scan
+  .close Num
+  .end Num
+) ;
+
+.Ready ( Ready
+  .scan Scan
+  .text Str
+  .href Str
+  .next Num
+) ;
+
+.openScan ( Str -- Scan ) [
+  0 "" <> Scan
+] ::
+
+.reading ( Scan -- Bool ) [
+  [ at>> ] [ source>> length ] bi lt
+] ::
+
+.foundAt ( Str Str Num -- ( Maybe Num ) ) [
+  rot over skip rot indexOf
+  [ Just -> Just>> add Just,
+    Nothing -> drop2 Nothing ] call
+] ::
+
+.fromHere ( Scan Str Num -- ( Maybe Num ) ) [
+  [ source>> ] dip2 foundAt
+] ::
+
+.isChar ( Scan Num Str -- Bool ) [
+  [ [ source>> ] dip charAt ] dip swap
+  [ Just -> Just>> equal,
+    Nothing -> drop2 false ] call
+] ::
+
+.opens ( Scan Str -- Bool ) [
+  [ [ source>> ] [ at>> ] bi skip ] dip
+  startsWith
+] ::
+
+.liveIndex ( Num ( Maybe Num ) -- ( Maybe Num ) ) [
+  Nothing -> drop2 Nothing,
+  Just -> Just>> dup2 equal [ drop2 Nothing ] [ nip Just ] if
+] ::
+
+.closeAt ( Scan Str -- ( Maybe Num ) ) [
+  over at>> over length add
+  dup [ fromHere ] dip swap liveIndex
+] ::
+
+.pieceOf ( Attempt Num -- Str ) [
+  [ dup scan>> [ source>> ] [ at>> ] bi
+    rot mark>> length add ] dip
+  slice
+] ::
+
+.flush ( Scan -- Scan ) [
+  dup text>> "" equal
+  [ ]
+  [ dup text>> Plain over spans>> swap append >>spans "" >>text ]
+  if
+] ::
+
+.keepSpan ( Scan Inline Num -- Scan ) [
+  unrot swap flush
+  dup spans>> rot append >>spans
+  swap >>at
+] ::
+
+.nextOf ( Attempt Num -- Num ) [
+  swap mark>> length add
+] ::
+
+.written ( Attempt Num -- Scan ) [
+  dup2 nextOf
+  [ dup2 pieceOf pick build>> call ] dip
+  [ drop scan>> ] dip2
+  keepSpan
+] ::
+
+.finish ( Attempt -- ( Maybe Scan ) ) [
+  dup [ scan>> ] [ mark>> ] bi closeAt
+  [ Just -> Just>> written Just,
+    Nothing -> drop2 Nothing ] call
+] ::
+
+.trySpan ( Scan Str ( Str -- Inline ) -- ( Maybe Scan ) ) [
+  Attempt
+  dup [ scan>> ] [ mark>> ] bi opens
+  [ finish ]
+  [ drop Nothing ]
+  if
+] ::
+
+.appendChar ( Scan -- Scan ) [
+  dup [ source>> ] [ at>> ] bi charAt
+  [ Just -> Just>> over text>> swap concat >>text,
+    Nothing -> drop ] call
+  dup at>> inc >>at
+] ::
+
+.unsafeChars ( Str -- Bool ) [
+  dup "\\" contains
+  [ drop true ]
+  [ dup " " contains
+    [ drop true ]
+    [ dup "\t" contains
+      [ drop true ]
+      [ dup "\n" contains
+        [ drop true ]
+        [ "\r" contains ]
+        if ]
+      if ]
+    if ]
+  if
+] ::
+
+.rooted ( Str -- Bool ) [
+  [ "//" startsWith not ] [ "/" startsWith ] bi and
+] ::
+
+.web ( Str -- Bool ) [
+  [ "https://" startsWith ] [ "http://" startsWith ] bi or
+] ::
+
+'' Returns true for http://, https://, and single-slash rooted URLs without whitespace or backslashes.
+.safeHref ( Str -- Bool ) [
+  [ unsafeChars not ] [ [ rooted ] [ web ] bi or ] bi and
+] ::
+"safeHttps" < true > [ "https://example.com/a" safeHref ] ??
+"safeRooted" < true > [ "/notes/intro" safeHref ] ??
+"unsafeScript" < false > [ "javascript:alert(1)" safeHref ] ??
+"unsafeProtoRel" < false > [ "//evil.test" safeHref ] ??
+
+.scanSlice ( Scan Num Num -- Str ) [
+  [ source>> ] dip2 slice
+] ::
+
+.hrefText ( Scan Num Num -- ( Maybe Str ) ) [
+  [ 2 add ] dip scanSlice trim
+  dup safeHref swap whenMaybe
+] ::
+
+.labelText ( Scan Num -- Str ) [
+  over at>> inc swap scanSlice
+] ::
+
+.readyLink ( LinkCut Str -- Ready ) [
+  [ [ scan>> ] [ [ scan>> ] [ close>> ] bi labelText ] [ end>> inc ] tri ] dip
+  swap Ready
+] ::
+
+.emitLink ( Ready -- Scan ) [
+  dup text>> over href>> pick next>>
+  [ scan>> ] dip3
+  [ Link ] dip keepSpan
+] ::
+
+.placeLink ( LinkCut -- ( Maybe Scan ) ) [
+  dup [ scan>> ] [ close>> ] [ end>> ] tri hrefText
+  [ Just -> Just>> readyLink emitLink Just,
+    Nothing -> drop2 Nothing ] call
+] ::
+
+.endParen ( Scan Num -- ( Maybe Num ) ) [
+  2 add ")" swap fromHere
+] ::
+
+.endLink ( Scan Num -- ( Maybe Scan ) ) [
+  dup2 endParen
+  [ Just -> Just>> LinkCut placeLink,
+    Nothing -> drop drop2 Nothing ] call
+] ::
+
+.bracket ( Scan -- ( Maybe Num ) ) [
+  "]" over at>> inc fromHere
+] ::
+
+.laterClose ( Scan Num -- Bool ) [
+  [ at>> inc ] dip lt
+] ::
+
+.parseLink ( Scan -- ( Maybe Scan ) ) [
+  dup bracket
+  [ Nothing -> drop2 Nothing,
+    Just -> Just>>
+      dup2 laterClose
+      [ dup2 inc "(" isChar [ endLink ] [ drop2 Nothing ] if ]
+      [ drop2 Nothing ]
+      if ] call
+] ::
+
+.tryLink ( Scan -- ( Maybe Scan ) ) [
+  dup dup at>> "[" isChar
+  [ parseLink ]
+  [ drop Nothing ]
+  if
+] ::
+
+.wikiFromInner ( Str -- ( Maybe Inline ) ) [
+  trim
+  dup "" equal
+  [ drop Nothing ]
+  [ dup "|" indexOf
+    [ Just -> Just>>
+        dup2 [ 0 ] dip slice trim
+        [ inc skip trim ] dip
+        dup "" equal
+        [ drop2 Nothing ]
+        [ swap dup "" equal [ drop dup ] [ ] if WikiLink Just ]
+        if,
+      Nothing -> drop dup WikiLink Just ] call ]
+  if
+] ::
+
+.emitWiki ( Scan Num -- ( Maybe Scan ) ) [
+  dup2 [ dup at>> 2 add ] dip scanSlice wikiFromInner
+  [ Just -> Just>> swap 2 add keepSpan Just,
+    Nothing -> drop drop2 Nothing ] call
+] ::
+
+.tryWiki ( Scan -- ( Maybe Scan ) ) [
+  dup "[[" opens
+  [ dup "]]" over at>> 2 add fromHere
+    [ Just -> Just>> emitWiki,
+      Nothing -> drop2 Nothing ] call ]
+  [ drop Nothing ]
+  if
+] ::
+
+.orElse ( Scan ( Maybe Scan ) ( Scan -- Scan ) -- Scan ) [
+  _ Just _ -> drop nip Just>>,
+  _ Nothing _ -> nip call
+] ::
+
+.oneSpan ( Scan -- Scan ) [
+  dup "`" [ Code ] trySpan
+  [ dup tryWiki
+    [ dup "**" [ Strong ] trySpan
+      [ dup "*" [ Italic ] trySpan
+        [ dup tryLink
+          [ appendChar ] orElse ]
+        orElse ]
+      orElse ]
+    orElse ]
+  orElse
+] ::
+
+'' Parses inline Markdown spans (bold, italic, code, safe links, and [[wikilinks]]).
+.parseInline ( Str -- ( Array Inline ) ) [
+  openScan
+  [ reading ] [ oneSpan ] while
+  flush spans>>
+] ::
+
+.gapChar ( Str -- Bool ) [
+  [ " " equal ] [ "\t" equal ] bi or
+] ::
+
+.gapAt ( Str Num -- Bool ) [
+  charAt [ gapChar ] false maybe
+] ::
+
+.hashMore ( Hats -- Bool ) [
+  [ line>> ] [ n>> ] bi charAt [ "#" equal ] false maybe
+] ::
+
+.hashStep ( Hats -- Hats ) [
+  dup n>> inc >>n
+] ::
+
+.hatsOf ( Str -- Hats ) [
+  0 Hats [ hashMore ] [ hashStep ] while
+] ::
+
+.inRange ( Num -- Bool ) [
+  1 3 rot between
+] ::
+
+.gapMore ( Hats -- Bool ) [
+  [ line>> ] [ n>> ] bi gapAt
+] ::
+
+.titleText ( Hats -- Str ) [
+  [ gapMore ] [ hashStep ] while
+  [ line>> ] [ n>> ] bi skip trim
+] ::
+
+.headingOf ( Str -- ( Maybe Block ) ) [
+  hatsOf
+  dup n>> inRange over gapMore and
+  [ dup titleText
+    dup "" equal
+    [ drop2 Nothing ]
+    [ parseInline swap n>> swap Heading Just ]
+    if ]
+  [ drop Nothing ]
+  if
+] ::
+
+.fenced ( Str -- Bool ) [
+  trim "```" startsWith
+] ::
+
+.fenceLang ( Str -- Str ) [
+  trim "```" stripPrefix "" fromMaybe trim
+] ::
+
+.isRule ( Str -- Bool ) [
+  trim [ "---" equal ] [ "***" equal ] bi or
+] ::
+
+.quoteText ( Str -- ( Maybe Str ) ) [
+  trim "> " stripPrefix
+] ::
+
+.isQuote ( Str -- Bool ) [
+  quoteText isNothing not
+] ::
+
+.blankLead ( Cursor -- Bool ) [
+  [ line>> ] [ at>> ] bi gapAt
+] ::
+
+.stepCursor ( Cursor -- Cursor ) [
+  dup at>> inc >>at
+] ::
+
+.skipped ( Str -- Str ) [
+  0 Cursor
+  [ blankLead ] [ stepCursor ] while
+  [ line>> ] [ at>> ] bi skip
+] ::
+
+.afterMark ( Str Str -- ( Maybe Str ) ) [
+  stripPrefix
+  [ Just -> Just>> trim dup "" notEqual swap whenMaybe,
+    Nothing -> drop Nothing ] call
+] ::
+
+.bulletText ( Str -- ( Maybe Str ) ) [
+  dup "- " afterMark
+  [ Just -> nip,
+    Nothing -> drop dup "* " afterMark
+      [ Just -> nip,
+        Nothing -> drop dup "-\t" afterMark
+          [ Just -> nip,
+            Nothing -> drop "*\t" afterMark ] call ] call ] call
+] ::
+
+.moreDigit ( Cursor -- Bool ) [
+  [ line>> ] [ at>> ] bi charAt
+  [ "0123456789" swap contains ] false maybe
+] ::
+
+.orderedRest ( Cursor -- ( Maybe Str ) ) [
+  [ line>> ] [ at>> 2 add ] bi skip trim
+  dup "" notEqual swap whenMaybe
+] ::
+
+.orderedText ( Str -- ( Maybe Str ) ) [
+  0 Cursor [ moreDigit ] [ stepCursor ] while
+  dup at>> 0 equal
+  [ drop Nothing ]
+  [ dup [ line>> ] [ at>> ] bi charAt [ "." equal ] false maybe
+    [ dup [ line>> ] [ at>> inc ] bi gapAt
+      [ orderedRest ]
+      [ drop Nothing ]
+      if ]
+    [ drop Nothing ]
+    if ]
+  if
+] ::
+
+.itemOf ( Str -- Item ) [
+  skipped
+  dup bulletText
+  [ Just -> nip Just>> Unordered,
+    Nothing -> drop orderedText
+      [ Just -> Just>> Ordered,
+        Nothing -> drop Bare ] call ] call
+] ::
+
+.listed ( Item -- Bool ) [
+  Bare -> drop false,
+  _ -> drop true
+] ::
+
+.plain ( Str -- Bool ) [
+  dup headingOf isNothing
+  [ dup itemOf listed not
+    [ dup fenced not
+      [ dup isRule not [ isQuote not ] dip and ]
+      [ drop false ]
+      if ]
+    [ drop false ]
+    if ]
+  [ drop false ]
+  if
+] ::
+
+.lineOf ( ( Array Str ) Num -- Str ) [
+  index "" fromMaybe
+] ::
+
+.paraLine ( Str -- Bool ) [
+  dup trim "" equal [ drop false ] [ plain ] if
+] ::
+
+.paraMore ( Run -- Bool ) [
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ [ lines>> ] [ at>> ] bi lineOf paraLine ]
+  [ drop false ]
+  if
+] ::
+
+.paraStep ( Run -- Run ) [
+  dup at>> inc >>at
+] ::
+
+.paraFrom ( ( Array Str ) Num -- Read ) [
+  tuck Run
+  [ paraMore ] [ paraStep ] while
+  [ lines>> ] [ at>> ] bi
+  dup [ swapd arrSlice [ trim ] map " " joinWith parseInline Paragraph ] dip
+  Read
+] ::
+
+.codeMore ( CodeRun -- Bool ) [
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ [ lines>> ] [ at>> ] bi lineOf fenced not ]
+  [ drop false ]
+  if
+] ::
+
+.codeStep ( CodeRun -- CodeRun ) [
+  dup at>> inc >>at
+] ::
+
+.codeNext ( CodeRun -- Num ) [
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ dup [ lines>> ] [ at>> ] bi lineOf fenced
+    [ at>> inc ]
+    [ at>> ]
+    if ]
+  [ at>> ]
+  if
+] ::
+
+.codeFrom ( ( Array Str ) Num -- Read ) [
+  dup2 lineOf fenceLang
+  swap dup inc CodeRun
+  [ codeMore ] [ codeStep ] while
+  dup [ lang>> ] [ [ lines>> ] [ from>> inc ] [ at>> ] tri arrSlice "\n" joinWith ] bi Fence
+  swap codeNext Read
+] ::
+
+.quoteMore ( QuoteRun -- Bool ) [
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ [ lines>> ] [ at>> ] bi lineOf isQuote ]
+  [ drop false ]
+  if
+] ::
+
+.quoteStep ( QuoteRun -- QuoteRun ) [
+  dup [ lines>> ] [ at>> ] bi lineOf quoteText "" fromMaybe
+  over parts>> swap append >>parts
+  dup at>> inc >>at
+] ::
+
+.quoteFrom ( ( Array Str ) Num -- Read ) [
+  <> QuoteRun
+  [ quoteMore ] [ quoteStep ] while
+  [ parts>> " " joinWith parseInline Quote ] [ at>> ] bi Read
+] ::
+
+.itemText ( Item -- Str ) [
+  Unordered -> Unordered>>,
+  Ordered -> Ordered>>,
+  Bare -> drop ""
+] ::
+
+.isOrdered ( Item -- Bool ) [
+  Ordered -> drop true,
+  _ -> drop false
+] ::
+
+.sameKind ( Roll Item -- Bool ) [
+  Ordered -> drop ordered>>,
+  Unordered -> drop ordered>> not,
+  Bare -> drop2 false
+] ::
+
+.listMore ( Roll -- Bool ) [
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ dup [ lines>> ] [ at>> ] bi lineOf itemOf sameKind ]
+  [ drop false ]
+  if
+] ::
+
+.listStep ( Roll -- Roll ) [
+  dup [ lines>> ] [ at>> ] bi lineOf itemOf itemText parseInline
+  over rows>> swap append >>rows
+  dup at>> inc >>at
+] ::
+
+.listRead ( Roll -- Read ) [
+  [ [ ordered>> ] [ rows>> ] bi ListBlock ] [ at>> ] bi Read
+] ::
+
+.listFrom ( ( Array Str ) Num -- ( Maybe Read ) ) [
+  dup2 lineOf itemOf
+  dup listed
+  [ isOrdered <> Roll [ listMore ] [ listStep ] while listRead Just ]
+  [ drop drop2 Nothing ]
+  if
+] ::
+
+.lineNow ( Doc -- Str ) [
+  [ lines>> ] [ at>> ] bi lineOf
+] ::
+
+.blankNow ( Doc -- Bool ) [
+  lineNow trim "" equal
+] ::
+
+.stepBlank ( Doc -- Doc ) [
+  dup at>> inc >>at
+] ::
+
+.skipBlock ( Block -- Bool ) [
+  Paragraph -> Paragraph>> isEmpty,
+  Fence -> Fence>> nip trim "" equal,
+  _ -> drop false
+] ::
+
+.keepBlock ( Doc Block -- Doc ) [
+  dup skipBlock
+  [ drop ]
+  [ over blocks>> swap append >>blocks ]
+  if
+] ::
+
+.absorb ( Doc Read -- Doc ) [
+  [ block>> ] [ next>> ] bi
+  [ keepBlock ] dip >>at
+] ::
+
+.readCode ( Doc -- Doc ) [
+  dup [ lines>> ] [ at>> ] bi codeFrom absorb
+] ::
+
+.readQuote ( Doc -- Doc ) [
+  dup [ lines>> ] [ at>> ] bi quoteFrom absorb
+] ::
+
+.held ( Doc Block -- Doc ) [
+  keepBlock dup at>> inc >>at
+] ::
+
+.readRest ( Doc -- Doc ) [
+  dup [ lines>> ] [ at>> ] bi listFrom
+  [ Just -> Just>> absorb,
+    Nothing -> drop dup [ lines>> ] [ at>> ] bi paraFrom absorb ] call
+] ::
+
+.stepDoc ( Doc -- Doc ) [
+  dup blankNow
+  [ stepBlank ]
+  [ dup lineNow fenced
+    [ readCode ]
+    [ dup lineNow headingOf
+      [ Just -> Just>> held,
+        Nothing -> drop
+          dup lineNow isRule
+          [ Rule held ]
+          [ dup lineNow isQuote
+            [ readQuote ]
+            [ readRest ]
+            if ]
+          if ] call ]
+    if ]
+  if
+] ::
+
+.moreDoc ( Doc -- Bool ) [
+  [ at>> ] [ lines>> size ] bi lt
+] ::
+
+'' Parses a Markdown document string into an array of Block values.
+.parseMarkdown ( Str -- ( Array Block ) ) [
+  "\r\n" "\n" replaceAll
+  "\r" "\n" replaceAll
+  lines 0 <> Doc
+  [ moreDoc ] [ stepDoc ] while
+  blocks>>
+] ::
+
+' --------------------------------------------------------------------------------------------------
+' Checks
+
+.spanSay ( Inline -- Str ) [
+  Plain -> Plain>> "t:" swap concat,
+  Italic -> Italic>> "e:" swap concat,
+  Strong -> Strong>> "s:" swap concat,
+  Code -> Code>> "c:" swap concat,
+  Link -> Link>> [ "l:" swap concat "|" concat ] dip concat,
+  WikiLink -> WikiLink>> [ "w:" swap concat "|" concat ] dip concat
+] ::
+
+.spansSay ( ( Array Inline ) -- Str ) [
+  [ spanSay ] map "|" joinWith
+] ::
+
+.rowsSay ( ( Array ( Array Inline ) ) -- Str ) [
+  [ spansSay ] map ";" joinWith
+] ::
+
+.markOf ( Bool -- Str ) [
+  [ "ol:" ] [ "ul:" ] if
+] ::
+
+.blockSay ( Block -- Str ) [
+  Heading -> Heading>> [ show "h" swap concat ":" concat ] [ spansSay ] bis concat,
+  Paragraph -> Paragraph>> spansSay "p:" swap concat,
+  ListBlock -> ListBlock>> [ markOf ] [ rowsSay ] bis concat,
+  Quote -> Quote>> spansSay "q:" swap concat,
+  Fence -> Fence>> [ "f(" swap concat "):" concat ] dip concat,
+  Rule -> drop "hr"
+] ::
+
+.saidSpans ( Str -- Str ) [ parseInline spansSay ] ::
+.saidBlocks ( Str -- Str ) [ parseMarkdown [ blockSay ] map "\n" joinWith ] ::
+
+"emWord" < "e:мир" > [ "*мир*" saidSpans ] ??
+"mixedEm" < "t:a |e:b|t: c" > [ "a *b* c" saidSpans ] ??
+"strongAndEm" < "s:жир|t: и |e:курсив" > [ "**жир** и *курсив*" saidSpans ] ??
+"codeWord" < "c:код" > [ "`код`" saidSpans ] ??
+"emptyMark" < "t:****" > [ "****" saidSpans ] ??
+"siteLink" < "l:урок|/textbook/1" > [ "[урок](/textbook/1)" saidSpans ] ??
+"webLink" < "l:a|https://example.com" > [ "[a](https://example.com)" saidSpans ] ??
+"scriptLink" < "t:[x](javascript:alert(1))" > [ "[x](javascript:alert(1))" saidSpans ] ??
+"slashLink" < "t:[a](//evil.com)" > [ "[a](//evil.com)" saidSpans ] ??
+"emptyLabel" < "t:[](/textbook/1)" > [ "[](/textbook/1)" saidSpans ] ??
+"wikiSimple" < "t:See |w:rust|rust|t:." > [ "See [[rust]]." saidSpans ] ??
+"wikiLabeled" < "w:@notes/rust|Rust Guide" > [ "[[@notes/rust|Rust Guide]]" saidSpans ] ??
+"wikiEmpty" < "t:[[]]" > [ "[[]]" saidSpans ] ??
+"oneHeading" < "h1:t:Заголовок" > [ "# Заголовок" saidBlocks ] ??
+"tightHeading" < "p:t:#Заголовок" > [ "#Заголовок" saidBlocks ] ??
+"deepHeading" < "p:t:#### Нет" > [ "#### Нет" saidBlocks ] ??
+"wrappedParagraph" < "p:t:раз два" > [ "раз\r\nдва" saidBlocks ] ??
+"twoParagraphs" < "p:t:раз\np:t:два" > [ "раз\n\nдва" saidBlocks ] ??
+"dashList" < "ul:t:один;t:два" > [ "- один\n- два" saidBlocks ] ??
+"numberList" < "ol:t:один;t:два" > [ "1. один\n2. два" saidBlocks ] ??
+"quoteBlock" < "q:t:a |s:b" > [ "> a **b**" saidBlocks ] ??
+"ruleBlock" < "hr" > [ "---" saidBlocks ] ??
+"fencedCode" < "f(rust):fn main() {}" > [ "```rust\nfn main() {}\n```" saidBlocks ] ??
+"emptyFence" < "" > [ "```\n```" saidBlocks ] ??

@@ -1,0 +1,112 @@
+'' Safe @plylang/dom renderer for parsed Markdown blocks and inline spans.
+'' Never emits raw HTML strings: all text content is escaped by @plylang/dom.
+
+(
+  defaultWikiLink,
+  renderSpansInto, renderBlock, renderBlocksInto,
+  renderMarkdownInto, renderMarkdownWith, renderMarkdown
+) @
+
+"@plylang/prelude" ( equal, or, concat, fold ) ~
+"@plylang/strings" ( startsWith ) ~
+"@plylang/dom" ( Html, render ) ~
+"@plylang/dom/Html" (
+  div, p, h2, h3, h4, ul, ol, li, pre, code, blockquote, hr,
+  strong, em, a, span, text, child
+) ~
+"@plylang/dom/Attr" ( href, rel, target ) ~
+"Markdown" (
+  Inline, Plain, Italic, Strong, Code, Link, WikiLink,
+  Block, Heading, Paragraph, ListBlock, Quote, Fence, Rule,
+  parseMarkdown
+) ~
+
+'' Default WikiLink renderer: renders the display label inside a plain <span>.
+.defaultWikiLink ( Str Str -- ( Html Unit ) ) [
+  nip span swap text
+] ::
+
+.linkNode ( Str Str -- ( Html Unit ) ) [
+  dup "https://" startsWith over "http://" startsWith or
+  [ a swap href "_blank" target "noopener noreferrer" rel swap text ]
+  [ a swap href swap text ]
+  if
+] ::
+
+.appendSpan ( ( Html Unit ) Inline ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) ) [
+  Plain _ -> drop Plain>> text,
+  Italic _ -> drop Italic>> em swap text child,
+  Strong _ -> drop Strong>> strong swap text child,
+  Code _ -> drop Code>> code swap text child,
+  Link _ -> drop Link>> linkNode child,
+  WikiLink _ -> [ WikiLink>> ] dip call child
+] ::
+
+'' Appends an array of Inline spans into an existing Html element using the given WikiLink renderer.
+.renderSpansInto ( ( Html Unit ) ( Str Str -- ( Html Unit ) ) ( Array Inline ) -- ( Html Unit ) ) [
+  swap [ appendSpan ] cons [ swap ] dip fold
+] ::
+
+.headingTag ( Num -- ( Html Unit ) ) [
+  1 -> drop h2,
+  2 -> drop h3,
+  _ -> drop h4
+] ::
+
+.appendListItem ( ( Html Unit ) ( Array Inline ) ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) ) [
+  swap [ li ] dip2 renderSpansInto child
+] ::
+
+'' Renders a single Markdown Block into an Html element using the given WikiLink renderer.
+.renderBlock ( ( Str Str -- ( Html Unit ) ) Block -- ( Html Unit ) ) [
+  Heading -> Heading>> [ headingTag ] dip rot swap renderSpansInto,
+  Paragraph -> Paragraph>> [ p ] dip2 renderSpansInto,
+  ListBlock -> ListBlock>> [ [ ol ] [ ul ] if ] dip rot [ appendListItem ] cons [ swap ] dip fold,
+  Quote -> Quote>> [ p ] dip2 renderSpansInto blockquote swap child,
+  Fence -> Fence>> nip code swap text pre swap child nip,
+  Rule -> drop2 hr
+] ::
+
+.appendBlock ( ( Html Unit ) Block ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) ) [
+  swap renderBlock child
+] ::
+
+'' Appends an array of parsed Markdown blocks into an existing Html container.
+.renderBlocksInto ( ( Html Unit ) ( Str Str -- ( Html Unit ) ) ( Array Block ) -- ( Html Unit ) ) [
+  swap [ appendBlock ] cons [ swap ] dip fold
+] ::
+
+'' Parses and appends Markdown directly into an existing Html container with a custom WikiLink renderer.
+.renderMarkdownInto ( ( Html Unit ) ( Str Str -- ( Html Unit ) ) Str -- ( Html Unit ) ) [
+  parseMarkdown renderBlocksInto
+] ::
+
+'' Parses and renders Markdown into a <div> using a custom WikiLink renderer.
+.renderMarkdownWith ( ( Str Str -- ( Html Unit ) ) Str -- ( Html Unit ) ) [
+  [ div ] dip2 renderMarkdownInto
+] ::
+
+'' Parses and renders Markdown into a <div> using the default plain-text WikiLink renderer.
+.renderMarkdown ( Str -- ( Html Unit ) ) [
+  [ defaultWikiLink ] swap renderMarkdownWith
+] ::
+
+' --------------------------------------------------------------------------------------------------
+' Checks
+
+"htmlHeadingAndPara" < "<div><h2>Hello</h2><p>Use <strong>Ply</strong> and <code>map</code>.</p></div>" > [
+  "# Hello\n\nUse **Ply** and `map`." renderMarkdown render
+] ??
+
+"htmlExternalLink" < "<div><p><a href=\"https://example.com\" target=\"_blank\" rel=\"noopener noreferrer\">site</a></p></div>" > [
+  "[site](https://example.com)" renderMarkdown render
+] ??
+
+"htmlCustomWiki" < "<div><p>See <a href=\"/w/rust\">Rust</a></p></div>" > [
+  [ [ "/w/" swap concat a swap href ] dip text ]
+  "See [[rust|Rust]]" renderMarkdownWith render
+] ??
+
+"htmlListsQuoteRule" < "<div><ol><li>One</li><li>Two</li></ol><blockquote><p>Hi</p></blockquote><hr></div>" > [
+  "1. One\n2. Two\n\n> Hi\n\n---" renderMarkdown render
+] ??
