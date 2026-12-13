@@ -1,8 +1,15 @@
 {
   "name": "@plylang/markdown",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "MIT",
   "description": "Safe Markdown and [[wikilink]] AST parser and @plylang/dom renderer for Ply.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/algosail/ply-markdown.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -22,15 +29,15 @@
     "entry": "Markdown"
   },
   "dependencies": {
-    "@plylang/arrays": "1.0.0",
-    "@plylang/dom": "1.0.1",
-    "@plylang/maybe": "1.0.0",
-    "@plylang/prelude": "2.0.0",
-    "@plylang/recursion": "1.0.0",
-    "@plylang/strings": "1.0.0"
+    "@plylang/arrays": "^1.0.1",
+    "@plylang/dom": "^1.1.0",
+    "@plylang/maybe": "^1.0.1",
+    "@plylang/prelude": "^2.1.0",
+    "@plylang/recursion": "^1.0.1",
+    "@plylang/strings": "^1.0.1"
   },
   "devDependencies": {
-    "@plylang/plylang": "^2.0.6"
+    "@plylang/plylang": "^2.1.0"
   },
   "exports": {
     ".": {
@@ -41,12 +48,5 @@
       "ply": "./dist/Html.d.ply",
       "import": "./dist/Html.js"
     }
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/algosail/ply-markdown.git"
-  },
-  "publishConfig": {
-    "access": "public"
   }
 }
