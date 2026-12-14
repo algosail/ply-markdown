@@ -21,6 +21,7 @@
   | Code Str
   | Link .text Str .href Str
   | WikiLink .target Str .label Str
+  | Ruby .base Str .reading Str
 ;
 
 '' Column alignment for a Markdown table.
@@ -308,6 +309,40 @@
   if
 ;
 
+.def rubyFromInner ( Str -- ( Maybe Inline ) )
+  dup "{" contains
+  [ drop Nothing ]
+  [ dup "|" indexOf
+    [ Just -> Just>>
+        dup2 [ 0 ] dip slice trim
+        [ inc skip trim ] dip
+        swap
+        dup "|" contains
+        [ drop2 Nothing ]
+        [ over "" equal over "" equal or
+          [ drop2 Nothing ]
+          [ Ruby Just ]
+          if ]
+        if,
+      Nothing -> drop2 Nothing ] call ]
+  if
+;
+
+.def emitRuby ( Scan Num -- ( Maybe Scan ) )
+  dup2 [ dup at>> inc ] dip scanSlice rubyFromInner
+  [ Just -> Just>> swap inc keepSpan Just,
+    Nothing -> drop drop2 Nothing ] call
+;
+
+.def tryRuby ( Scan -- ( Maybe Scan ) )
+  dup "{" opens
+  [ dup "}" over at>> inc fromHere
+    [ Just -> Just>> emitRuby,
+      Nothing -> drop2 Nothing ] call ]
+  [ drop Nothing ]
+  if
+;
+
 .def orElse ( Scan ( Maybe Scan ) ( Scan -- Scan ) -- Scan )
   _ Just _ -> drop nip Just>>,
   _ Nothing _ -> nip call
@@ -316,17 +351,19 @@
 .def oneSpan ( Scan -- Scan )
   dup "`" [ Code ] trySpan
   [ dup tryWiki
-    [ dup "**" [ Strong ] trySpan
-      [ dup "*" [ Italic ] trySpan
-        [ dup tryLink
-          [ appendChar ] orElse ]
+    [ dup tryRuby
+      [ dup "**" [ Strong ] trySpan
+        [ dup "*" [ Italic ] trySpan
+          [ dup tryLink
+            [ appendChar ] orElse ]
+          orElse ]
         orElse ]
       orElse ]
     orElse ]
   orElse
 ;
 
-'' Parses inline Markdown spans (bold, italic, code, safe links, and [[wikilinks]]).
+'' Parses inline Markdown spans (bold, italic, code, safe links, [[wikilinks]], and {base|reading} furigana).
 ..def parseInline ( Str -- ( Array Inline ) )
   openScan
   [ reading ] [ oneSpan ] while
@@ -501,6 +538,24 @@
   >>at
 ;
 
+.def cellRubyClose ( CellScan -- ( Maybe Num ) )
+  dup [ source>> ] [ at>> inc ] bi "}" swap foundAt
+  [ Just -> Just>>
+      dup2 [ [ source>> ] [ at>> inc ] bi ] dip slice rubyFromInner isNothing
+      [ drop2 Nothing ]
+      [ nip Just ]
+      if,
+    Nothing -> drop2 Nothing ] call
+;
+
+.def cellTakeRuby ( CellScan Num -- CellScan )
+  inc
+  dup
+  [ over [ source>> ] [ at>> ] bi rot slice
+    over cell>> swap concat >>cell ] dip
+  >>at
+;
+
 .def cellFlush ( CellScan -- CellScan )
   dup cell>> trim over cells>> swap append >>cells
   "" >>cell
@@ -514,9 +569,14 @@
     [ dup cellWikiClose
       [ Just -> Just>> cellTakeWiki,
         Nothing -> drop cellChar ] call ]
-    [ dup "|" cellOpens
-      [ cellFlush dup at>> inc >>at ]
-      [ cellChar ]
+    [ dup "{" cellOpens
+      [ dup cellRubyClose
+        [ Just -> Just>> cellTakeRuby,
+          Nothing -> drop cellChar ] call ]
+      [ dup "|" cellOpens
+        [ cellFlush dup at>> inc >>at ]
+        [ cellChar ]
+        if ]
       if ]
     if ]
   if
@@ -820,7 +880,8 @@
   Strong -> Strong>> "s:" swap concat,
   Code -> Code>> "c:" swap concat,
   Link -> Link>> [ "l:" swap concat "|" concat ] dip concat,
-  WikiLink -> WikiLink>> [ "w:" swap concat "|" concat ] dip concat
+  WikiLink -> WikiLink>> [ "w:" swap concat "|" concat ] dip concat,
+  Ruby -> Ruby>> [ "r:" swap concat "|" concat ] dip concat
 ;
 
 .def spansSay ( ( Array Inline ) -- Str ) [ spanSay ] map "|" joinWith ;
@@ -953,4 +1014,24 @@
 
 .example "tableInvalidDelimiterFallsBack" < "p:t:| A | B | | --- | :: |" >
   "| A | B |\n| --- | :: |" saidBlocks
+;
+
+.example "rubyBasic" < "r:本|ほん" > "{本|ほん}" saidSpans ;
+
+.example "rubyInSentence" < "t:これは|r:日本語|にほんご|t:です。" >
+  "これは{日本語|にほんご}です。" saidSpans
+;
+
+.example "rubyTrimmed" < "r:東京|とうきょう" > "{ 東京 | とうきょう }" saidSpans ;
+
+.example "rubyInCodeUnchanged" < "c:{本|ほん}" > "`{本|ほん}`" saidSpans ;
+
+.example "rubyInvalidFallsBack" < "t:{本} {本|} {|ほん} {a|b|c}" >
+  "{本} {本|} {|ほん} {a|b|c}" saidSpans
+;
+
+.example "rubyAfterOpenBrace" < "t:{foo |r:本|ほん" > "{foo {本|ほん}" saidSpans ;
+
+.example "rubyInsideTable" < "tbl(t:Word;t:Meaning|-,-):r:本|ほん;t:book" >
+  "| Word | Meaning |\n| --- | --- |\n| {本|ほん} | book |" saidBlocks
 ;

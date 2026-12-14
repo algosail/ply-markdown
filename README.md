@@ -7,7 +7,7 @@ Produces pure Inline and Block values with URL safety checks and zero DOM depend
 
 ### Types
 
-#### `.data Inline | Plain Str | Italic Str | Strong Str | Code Str | Link .text Str .href Str | WikiLink .target Str .label Str ;`
+#### `.data Inline | Plain Str | Italic Str | Strong Str | Code Str | Link .text Str .href Str | WikiLink .target Str .label Str | Ruby .base Str .reading Str ;`
 
 Inline span inside a Markdown block.
 
@@ -34,7 +34,7 @@ Returns true for http://, https://, and single-slash rooted URLs without whitesp
 
 #### `.def parseInline ( Str -- ( Array Inline ) ) ;`
 
-Parses inline Markdown spans (bold, italic, code, safe links, and [[wikilinks]]).
+Parses inline Markdown spans (bold, italic, code, safe links, [[wikilinks]], and {base|reading} furigana).
 
 #### `.def parseMarkdown ( Str -- ( Array Block ) ) ;`
 
@@ -76,6 +76,13 @@ Parses a Markdown document string into an array of Block values.
 "| Solo |\n| :---: |\n| val |" saidBlocks  ' => "tbl(t:Solo|C):t:val"
 "| | B |\n| - | - |\n| a | \\|" saidBlocks  ' => "tbl(;t:B|-,-):t:a;t:|"
 "| A | B |\n| --- | :: |" saidBlocks  ' => "p:t:| A | B | | --- | :: |"
+"{本|ほん}" saidSpans  ' => "r:本|ほん"
+"これは{日本語|にほんご}です。" saidSpans  ' => "t:これは|r:日本語|にほんご|t:です。"
+"{ 東京 | とうきょう }" saidSpans  ' => "r:東京|とうきょう"
+"`{本|ほん}`" saidSpans  ' => "c:{本|ほん}"
+"{本} {本|} {|ほん} {a|b|c}" saidSpans  ' => "t:{本} {本|} {|ほん} {a|b|c}"
+"{foo {本|ほん}" saidSpans  ' => "t:{foo |r:本|ほん"
+"| Word | Meaning |\n| --- | --- |\n| {本|ほん} | book |" saidBlocks  ' => "tbl(t:Word;t:Meaning|-,-):r:本|ほん;t:book"
 ```
 
 ---
@@ -123,5 +130,7 @@ Parses and renders Markdown into a <div> using the default plain-text WikiLink r
 "| Name | Kind | Score |\n| :--- | :---: | ---: |\n| **Ply** | `lang` | 100 |" renderMarkdown render  ' => "<div><table><thead><tr><th style=\"text-align:left\">Name</th><th style=\"text-align:center\">Kind</th><th style=\"text-align:right\">Score</th></tr></thead><tbody><tr><td style=\"text-align:left\"><strong>Ply</strong></td><td style=\"text-align:center\"><code>lang</code></td><td style=\"text-align:right\">100</td></tr></tbody></table></div>"
 "| A | B |\n| - | - |" renderMarkdown render  ' => "<div><table><thead><tr><th>A</th><th>B</th></tr></thead></table></div>"
 [ [ "/w/" swap concat a swap href ] dip text ] "| Topic | Note |\n| --- | --- |\n| [[rust|Rust]] | <safe> |" renderMarkdownWith render  ' => "<div><table><thead><tr><th>Topic</th><th>Note</th></tr></thead><tbody><tr><td><a href=\"/w/rust\">Rust</a></td><td>&lt;safe&gt;</td></tr></tbody></table></div>"
+"{本|ほん}を読む" renderMarkdown render  ' => "<div><p><ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby>を読む</p></div>"
+"| Kanji | Reading |\n| --- | --- |\n| {日本語|にほんご} | {<x>|y} |" renderMarkdown render  ' => "<div><table><thead><tr><th>Kanji</th><th>Reading</th></tr></thead><tbody><tr><td><ruby>日本語<rp>(</rp><rt>にほんご</rt><rp>)</rp></ruby></td><td><ruby>&lt;x&gt;<rp>(</rp><rt>y</rt><rp>)</rp></ruby></td></tr></tbody></table></div>"
 ```
 

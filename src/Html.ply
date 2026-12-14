@@ -6,13 +6,13 @@
 .use "@plylang/strings" startsWith ;
 .use "@plylang/dom" Html render ;
 .use "@plylang/dom/Html"
-  div p h2 h3 h4 ul ol li pre code blockquote hr strong em a span table thead tbody tr th td attr
-  text child children
+  div p h2 h3 h4 ul ol li pre code blockquote hr strong em ruby rt rp a span table thead tbody tr
+  th td attr text child children
 ;
 .use "@plylang/dom/Attr" href rel target ;
 .use "Markdown"
-  Inline Plain Italic Strong Code Link WikiLink TableAlign ColDefault ColLeft ColCenter ColRight
-  Block Heading Paragraph ListBlock Quote Fence Table Rule parseMarkdown
+  Inline Plain Italic Strong Code Link WikiLink Ruby TableAlign ColDefault ColLeft ColCenter
+  ColRight Block Heading Paragraph ListBlock Quote Fence Table Rule parseMarkdown
 ;
 
 '' Default WikiLink renderer: renders the display label inside a plain <span>.
@@ -25,13 +25,20 @@
   if
 ;
 
+.def rubyNode ( Str Str -- ( Html Unit ) )
+  [ ruby swap text rp "(" text child ] dip
+  rt swap text child
+  rp ")" text child
+;
+
 .def appendSpan ( ( Html Unit ) Inline ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
   Plain _ -> drop Plain>> text,
   Italic _ -> drop Italic>> em swap text child,
   Strong _ -> drop Strong>> strong swap text child,
   Code _ -> drop Code>> code swap text child,
   Link _ -> drop Link>> linkNode child,
-  WikiLink _ -> [ WikiLink>> ] dip call child
+  WikiLink _ -> [ WikiLink>> ] dip call child,
+  Ruby _ -> drop Ruby>> rubyNode child
 ;
 
 '' Appends an array of Inline spans into an existing Html element using the given WikiLink renderer.
@@ -173,4 +180,12 @@
 .example "htmlTableWikiAndEscape" < "<div><table><thead><tr><th>Topic</th><th>Note</th></tr></thead><tbody><tr><td><a href=\"/w/rust\">Rust</a></td><td>&lt;safe&gt;</td></tr></tbody></table></div>" >
   [ [ "/w/" swap concat a swap href ] dip text ]
   "| Topic | Note |\n| --- | --- |\n| [[rust|Rust]] | <safe> |" renderMarkdownWith render
+;
+
+.example "htmlRuby" < "<div><p><ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby>を読む</p></div>" >
+  "{本|ほん}を読む" renderMarkdown render
+;
+
+.example "htmlRubyInTableAndEscaped" < "<div><table><thead><tr><th>Kanji</th><th>Reading</th></tr></thead><tbody><tr><td><ruby>日本語<rp>(</rp><rt>にほんご</rt><rp>)</rp></ruby></td><td><ruby>&lt;x&gt;<rp>(</rp><rt>y</rt><rp>)</rp></ruby></td></tr></tbody></table></div>" >
+  "| Kanji | Reading |\n| --- | --- |\n| {日本語|にほんご} | {<x>|y} |" renderMarkdown render
 ;

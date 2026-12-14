@@ -1,6 +1,6 @@
 {
   "name": "@plylang/markdown",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "license": "MIT",
   "description": "Safe Markdown and [[wikilink]] AST parser and @plylang/dom renderer for Ply.",
   "repository": {
@@ -30,7 +30,7 @@
   },
   "dependencies": {
     "@plylang/arrays": "^3.0.0",
-    "@plylang/dom": "^3.0.0",
+    "@plylang/dom": "^3.1.0",
     "@plylang/maybe": "^3.0.0",
     "@plylang/prelude": "^3.0.0",
     "@plylang/recursion": "^3.0.0",
