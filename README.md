@@ -11,11 +11,11 @@ Produces pure Inline and Block values with URL safety checks and zero DOM depend
 
 Inline span inside a Markdown block.
 
-#### `.data Align | AlignDefault | AlignLeft | AlignCenter | AlignRight ;`
+#### `.data TableAlign | ColDefault | ColLeft | ColCenter | ColRight ;`
 
 Column alignment for a Markdown table.
 
-#### `.data Block | Heading .level Num .spans ( Array Inline ) | Paragraph ( Array Inline ) | ListBlock .ordered Bool .rows ( Array ( Array Inline ) ) | Quote ( Array Inline ) | Fence .lang Str .code Str | Table .headers ( Array ( Array Inline ) ) .aligns ( Array Align ) .rows ( Array ( Array ( Array Inline ) ) ) | Rule ;`
+#### `.data Block | Heading .level Num .spans ( Array Inline ) | Paragraph ( Array Inline ) | ListBlock .ordered Bool .rows ( Array ( Array Inline ) ) | Quote ( Array Inline ) | Fence .lang Str .code Str | Table .headers ( Array ( Array Inline ) ) .aligns ( Array TableAlign ) .rows ( Array ( Array ( Array Inline ) ) ) | Rule ;`
 
 Block-level Markdown element.
 

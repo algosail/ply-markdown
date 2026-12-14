@@ -11,7 +11,7 @@
 ;
 .use "@plylang/dom/Attr" href rel target ;
 .use "Markdown"
-  Inline Plain Italic Strong Code Link WikiLink Align AlignDefault AlignLeft AlignCenter AlignRight
+  Inline Plain Italic Strong Code Link WikiLink TableAlign ColDefault ColLeft ColCenter ColRight
   Block Heading Paragraph ListBlock Quote Fence Table Rule parseMarkdown
 ;
 
@@ -49,25 +49,25 @@
   swap [ li ] dip2 renderSpansInto child
 ;
 
-.def alignStyle ( ( Html Unit ) Align -- ( Html Unit ) )
-  AlignDefault -> drop,
-  AlignLeft -> drop "style" "text-align:left" attr,
-  AlignCenter -> drop "style" "text-align:center" attr,
-  AlignRight -> drop "style" "text-align:right" attr
+.def alignStyle ( ( Html Unit ) TableAlign -- ( Html Unit ) )
+  ColDefault -> drop,
+  ColLeft -> drop "style" "text-align:left" attr,
+  ColCenter -> drop "style" "text-align:center" attr,
+  ColRight -> drop "style" "text-align:right" attr
 ;
 
-.def headerCell ( ( Array Inline ) Align ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
+.def headerCell ( ( Array Inline ) TableAlign ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
   swap th swap alignStyle unrot swap renderSpansInto
 ;
 
-.def dataCell ( ( Array Inline ) Align ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
+.def dataCell ( ( Array Inline ) TableAlign ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
   swap td swap alignStyle unrot swap renderSpansInto
 ;
 
 .def renderHeaderRow (
   ( Str Str -- ( Html Unit ) )
   ( Array ( Array Inline ) )
-  ( Array Align )
+  ( Array TableAlign )
   -- ( Html Unit )
 )
   rot [ headerCell ] cons zipWith
@@ -76,7 +76,7 @@
 
 .def renderBodyRow (
   ( Array ( Array Inline ) )
-  ( Array Align )
+  ( Array TableAlign )
   ( Str Str -- ( Html Unit ) )
   -- ( Html Unit )
 )
@@ -87,7 +87,7 @@
 .def appendBodyRows (
   ( Html Unit )
   ( Str Str -- ( Html Unit ) )
-  ( Array Align )
+  ( Array TableAlign )
   ( Array ( Array ( Array Inline ) ) )
   -- ( Html Unit )
 )
@@ -101,7 +101,7 @@
 .def renderTable (
   ( Str Str -- ( Html Unit ) )
   ( Array ( Array Inline ) )
-  ( Array Align )
+  ( Array TableAlign )
   ( Array ( Array ( Array Inline ) ) )
   -- ( Html Unit )
 )

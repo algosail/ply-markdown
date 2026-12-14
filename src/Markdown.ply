@@ -24,11 +24,11 @@
 ;
 
 '' Column alignment for a Markdown table.
-..data Align
-  | AlignDefault
-  | AlignLeft
-  | AlignCenter
-  | AlignRight
+..data TableAlign
+  | ColDefault
+  | ColLeft
+  | ColCenter
+  | ColRight
 ;
 
 '' Block-level Markdown element.
@@ -40,7 +40,7 @@
   | Fence .lang Str .code Str
   | Table
       .headers (Array (Array Inline))
-      .aligns (Array Align)
+      .aligns (Array TableAlign)
       .rows (Array (Array (Array Inline)))
   | Rule
 ;
@@ -91,7 +91,7 @@
   .cells (Array Str)
 ;
 
-.data TableHead .headers (Array (Array Inline)) .aligns (Array Align) ;
+.data TableHead .headers (Array (Array Inline)) .aligns (Array TableAlign) ;
 
 .data TableRun
   .lines (Array Str)
@@ -528,11 +528,11 @@
   cellFlush cells>>
 ;
 
-.def alignFrom ( Bool Bool -- Align )
-  true true -> drop2 AlignCenter,
-  true false -> drop2 AlignLeft,
-  false true -> drop2 AlignRight,
-  false false -> drop2 AlignDefault
+.def alignFrom ( Bool Bool -- TableAlign )
+  true true -> drop2 ColCenter,
+  true false -> drop2 ColLeft,
+  false true -> drop2 ColRight,
+  false false -> drop2 ColDefault
 ;
 
 .def onlyDashes ( Str -- Bool )
@@ -542,7 +542,7 @@
   if
 ;
 
-.def parseDelimiterCell ( Str -- ( Maybe Align ) )
+.def parseDelimiterCell ( Str -- ( Maybe TableAlign ) )
   trim
   dup ":" startsWith
   dup [ [ 1 skip ] dip ] [ ] if
@@ -554,7 +554,7 @@
   if
 ;
 
-.def parseDelimiterRow ( Str -- ( Maybe ( Array Align ) ) )
+.def parseDelimiterRow ( Str -- ( Maybe ( Array TableAlign ) ) )
   dup "|" contains
   [ splitTableRow
     dup isEmpty
@@ -829,14 +829,14 @@
 
 .def markOf ( Bool -- Str ) [ "ol:" ] [ "ul:" ] if ;
 
-.def alignSay ( Align -- Str )
-  AlignDefault -> drop "-",
-  AlignLeft -> drop "L",
-  AlignCenter -> drop "C",
-  AlignRight -> drop "R"
+.def alignSay ( TableAlign -- Str )
+  ColDefault -> drop "-",
+  ColLeft -> drop "L",
+  ColCenter -> drop "C",
+  ColRight -> drop "R"
 ;
 
-.def alignsSay ( ( Array Align ) -- Str ) [ alignSay ] map "," joinWith ;
+.def alignsSay ( ( Array TableAlign ) -- Str ) [ alignSay ] map "," joinWith ;
 
 .def tableRowsSay ( ( Array ( Array ( Array Inline ) ) ) -- Str )
   [ rowsSay ] map "/" joinWith
