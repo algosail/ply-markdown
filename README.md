@@ -11,7 +11,11 @@ Produces pure Inline and Block values with URL safety checks and zero DOM depend
 
 Inline span inside a Markdown block.
 
-#### `.data Block | Heading .level Num .spans ( Array Inline ) | Paragraph ( Array Inline ) | ListBlock .ordered Bool .rows ( Array ( Array Inline ) ) | Quote ( Array Inline ) | Fence .lang Str .code Str | Rule ;`
+#### `.data Align | AlignDefault | AlignLeft | AlignCenter | AlignRight ;`
+
+Column alignment for a Markdown table.
+
+#### `.data Block | Heading .level Num .spans ( Array Inline ) | Paragraph ( Array Inline ) | ListBlock .ordered Bool .rows ( Array ( Array Inline ) ) | Quote ( Array Inline ) | Fence .lang Str .code Str | Table .headers ( Array ( Array Inline ) ) .aligns ( Array Align ) .rows ( Array ( Array ( Array Inline ) ) ) | Rule ;`
 
 Block-level Markdown element.
 
@@ -37,30 +41,41 @@ Parses inline Markdown spans (bold, italic, code, safe links, and [[wikilinks]])
 Parses a Markdown document string into an array of Block values.
 
 ```ply
-"*мир*" saidSpans                        ' => "e:мир"
-"a *b* c" saidSpans                      ' => "t:a |e:b|t: c"
-"**жир** и *курсив*" saidSpans           ' => "s:жир|t: и |e:курсив"
-"`код`" saidSpans                        ' => "c:код"
-"****" saidSpans                         ' => "t:****"
-"[урок](/textbook/1)" saidSpans          ' => "l:урок|/textbook/1"
-"[a](https://example.com)" saidSpans     ' => "l:a|https://example.com"
-"[x](javascript:alert(1))" saidSpans     ' => "t:[x](javascript:alert(1))"
-"[a](//evil.com)" saidSpans              ' => "t:[a](//evil.com)"
-"[](/textbook/1)" saidSpans              ' => "t:[](/textbook/1)"
-"See [[rust]]." saidSpans                ' => "t:See |w:rust|rust|t:."
-"[[@notes/rust|Rust Guide]]" saidSpans   ' => "w:@notes/rust|Rust Guide"
-"[[]]" saidSpans                         ' => "t:[[]]"
-"# Заголовок" saidBlocks                 ' => "h1:t:Заголовок"
-"#Заголовок" saidBlocks                  ' => "p:t:#Заголовок"
-"#### Нет" saidBlocks                    ' => "p:t:#### Нет"
-"раз\r\nдва" saidBlocks                  ' => "p:t:раз два"
-"раз\n\nдва" saidBlocks                  ' => "p:t:раз\np:t:два"
-"- один\n- два" saidBlocks               ' => "ul:t:один;t:два"
-"1. один\n2. два" saidBlocks             ' => "ol:t:один;t:два"
-"> a **b**" saidBlocks                   ' => "q:t:a |s:b"
-"---" saidBlocks                         ' => "hr"
+"*мир*" saidSpans  ' => "e:мир"
+"a *b* c" saidSpans  ' => "t:a |e:b|t: c"
+"**жир** и *курсив*" saidSpans  ' => "s:жир|t: и |e:курсив"
+"`код`" saidSpans  ' => "c:код"
+"****" saidSpans  ' => "t:****"
+"[урок](/textbook/1)" saidSpans  ' => "l:урок|/textbook/1"
+"[a](https://example.com)" saidSpans  ' => "l:a|https://example.com"
+"[x](javascript:alert(1))" saidSpans  ' => "t:[x](javascript:alert(1))"
+"[a](//evil.com)" saidSpans  ' => "t:[a](//evil.com)"
+"[](/textbook/1)" saidSpans  ' => "t:[](/textbook/1)"
+"See [[rust]]." saidSpans  ' => "t:See |w:rust|rust|t:."
+"[[@notes/rust|Rust Guide]]" saidSpans  ' => "w:@notes/rust|Rust Guide"
+"[[]]" saidSpans  ' => "t:[[]]"
+"# Заголовок" saidBlocks  ' => "h1:t:Заголовок"
+"#Заголовок" saidBlocks  ' => "p:t:#Заголовок"
+"#### Нет" saidBlocks  ' => "p:t:#### Нет"
+"раз\r\nдва" saidBlocks  ' => "p:t:раз два"
+"раз\n\nдва" saidBlocks  ' => "p:t:раз\np:t:два"
+"- один\n- два" saidBlocks  ' => "ul:t:один;t:два"
+"1. один\n2. два" saidBlocks  ' => "ol:t:один;t:два"
+"> a **b**" saidBlocks  ' => "q:t:a |s:b"
+"---" saidBlocks  ' => "hr"
 "```rust\nfn main() {}\n```" saidBlocks  ' => "f(rust):fn main() {}"
-"```\n```" saidBlocks                    ' => ""
+"```\n```" saidBlocks  ' => ""
+"| A | B |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |" saidBlocks  ' => "tbl(t:A;t:B|-,-):t:1;t:2/t:3;t:4"
+"| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |" saidBlocks  ' => "tbl(t:Left;t:Center;t:Right|L,C,R):t:a;t:b;t:c"
+"Name | Val\n--- | ---:\n**x** | `1`" saidBlocks  ' => "tbl(t:Name;t:Val|-,R):s:x;c:1"
+"| A | B |\n| --- | --- |" saidBlocks  ' => "tbl(t:A;t:B|-,-):"
+"| Col | Link |\n| --- | --- |\n| a\\|b | [[rust|Rust]] |" saidBlocks  ' => "tbl(t:Col;t:Link|-,-):t:a|b;w:rust|Rust"
+"| A | B |\n| --- | --- |\n| 1 |\n| 2 | 3 | 4 |" saidBlocks  ' => "tbl(t:A;t:B|-,-):t:1;/t:2;t:3"
+"| A | B |\n| --- |" saidBlocks  ' => "p:t:| A | B | | --- |"
+"Intro\n| A | B |\n| - | - |\n| 1 | 2 |" saidBlocks  ' => "p:t:Intro\ntbl(t:A;t:B|-,-):t:1;t:2"
+"| Solo |\n| :---: |\n| val |" saidBlocks  ' => "tbl(t:Solo|C):t:val"
+"| | B |\n| - | - |\n| a | \\|" saidBlocks  ' => "tbl(;t:B|-,-):t:a;t:|"
+"| A | B |\n| --- | :: |" saidBlocks  ' => "p:t:| A | B | | --- | :: |"
 ```
 
 ---
@@ -105,5 +120,8 @@ Parses and renders Markdown into a <div> using the default plain-text WikiLink r
 "[site](https://example.com)" renderMarkdown render  ' => "<div><p><a href=\"https://example.com\" target=\"_blank\" rel=\"noopener noreferrer\">site</a></p></div>"
 [ [ "/w/" swap concat a swap href ] dip text ] "See [[rust|Rust]]" renderMarkdownWith render  ' => "<div><p>See <a href=\"/w/rust\">Rust</a></p></div>"
 "1. One\n2. Two\n\n> Hi\n\n---" renderMarkdown render  ' => "<div><ol><li>One</li><li>Two</li></ol><blockquote><p>Hi</p></blockquote><hr></div>"
+"| Name | Kind | Score |\n| :--- | :---: | ---: |\n| **Ply** | `lang` | 100 |" renderMarkdown render  ' => "<div><table><thead><tr><th style=\"text-align:left\">Name</th><th style=\"text-align:center\">Kind</th><th style=\"text-align:right\">Score</th></tr></thead><tbody><tr><td style=\"text-align:left\"><strong>Ply</strong></td><td style=\"text-align:center\"><code>lang</code></td><td style=\"text-align:right\">100</td></tr></tbody></table></div>"
+"| A | B |\n| - | - |" renderMarkdown render  ' => "<div><table><thead><tr><th>A</th><th>B</th></tr></thead></table></div>"
+[ [ "/w/" swap concat a swap href ] dip text ] "| Topic | Note |\n| --- | --- |\n| [[rust|Rust]] | <safe> |" renderMarkdownWith render  ' => "<div><table><thead><tr><th>Topic</th><th>Note</th></tr></thead><tbody><tr><td><a href=\"/w/rust\">Rust</a></td><td>&lt;safe&gt;</td></tr></tbody></table></div>"
 ```
 

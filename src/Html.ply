@@ -1,16 +1,18 @@
 '' Safe @plylang/dom renderer for parsed Markdown blocks and inline spans.
 '' Never emits raw HTML strings: all text content is escaped by @plylang/dom.
 
-.use "@plylang/prelude" equal or concat fold ;
+.use "@plylang/prelude" equal or concat map fold isEmpty ;
+.use "@plylang/arrays" zipWith ;
 .use "@plylang/strings" startsWith ;
 .use "@plylang/dom" Html render ;
 .use "@plylang/dom/Html"
-  div p h2 h3 h4 ul ol li pre code blockquote hr strong em a span text child
+  div p h2 h3 h4 ul ol li pre code blockquote hr strong em a span table thead tbody tr th td attr
+  text child children
 ;
 .use "@plylang/dom/Attr" href rel target ;
 .use "Markdown"
-  Inline Plain Italic Strong Code Link WikiLink Block Heading Paragraph ListBlock Quote Fence
-  Rule parseMarkdown
+  Inline Plain Italic Strong Code Link WikiLink Align AlignDefault AlignLeft AlignCenter AlignRight
+  Block Heading Paragraph ListBlock Quote Fence Table Rule parseMarkdown
 ;
 
 '' Default WikiLink renderer: renders the display label inside a plain <span>.
@@ -47,6 +49,66 @@
   swap [ li ] dip2 renderSpansInto child
 ;
 
+.def alignStyle ( ( Html Unit ) Align -- ( Html Unit ) )
+  AlignDefault -> drop,
+  AlignLeft -> drop "style" "text-align:left" attr,
+  AlignCenter -> drop "style" "text-align:center" attr,
+  AlignRight -> drop "style" "text-align:right" attr
+;
+
+.def headerCell ( ( Array Inline ) Align ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
+  swap th swap alignStyle unrot swap renderSpansInto
+;
+
+.def dataCell ( ( Array Inline ) Align ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
+  swap td swap alignStyle unrot swap renderSpansInto
+;
+
+.def renderHeaderRow (
+  ( Str Str -- ( Html Unit ) )
+  ( Array ( Array Inline ) )
+  ( Array Align )
+  -- ( Html Unit )
+)
+  rot [ headerCell ] cons zipWith
+  tr swap children
+;
+
+.def renderBodyRow (
+  ( Array ( Array Inline ) )
+  ( Array Align )
+  ( Str Str -- ( Html Unit ) )
+  -- ( Html Unit )
+)
+  [ dataCell ] cons zipWith
+  tr swap children
+;
+
+.def appendBodyRows (
+  ( Html Unit )
+  ( Str Str -- ( Html Unit ) )
+  ( Array Align )
+  ( Array ( Array ( Array Inline ) ) )
+  -- ( Html Unit )
+)
+  dup isEmpty
+  [ drop drop2 ]
+  [ [ [ [ renderBodyRow ] cons ] dip swap cons ] dip
+    swap map tbody swap children child ]
+  if
+;
+
+.def renderTable (
+  ( Str Str -- ( Html Unit ) )
+  ( Array ( Array Inline ) )
+  ( Array Align )
+  ( Array ( Array ( Array Inline ) ) )
+  -- ( Html Unit )
+)
+  [ pick rot pick renderHeaderRow thead swap child table swap child unrot ] dip
+  appendBodyRows
+;
+
 '' Renders a single Markdown Block into an Html element using the given WikiLink renderer.
 ..def renderBlock ( ( Str Str -- ( Html Unit ) ) Block -- ( Html Unit ) )
   Heading -> Heading>> [ headingTag ] dip rot swap renderSpansInto,
@@ -54,6 +116,7 @@
   ListBlock -> ListBlock>> [ [ ol ] [ ul ] if ] dip rot [ appendListItem ] cons [ swap ] dip fold,
   Quote -> Quote>> [ p ] dip2 renderSpansInto blockquote swap child,
   Fence -> Fence>> nip code swap text pre swap child nip,
+  Table -> Table>> renderTable,
   Rule -> drop2 hr
 ;
 
@@ -96,4 +159,18 @@
 
 .example "htmlListsQuoteRule" < "<div><ol><li>One</li><li>Two</li></ol><blockquote><p>Hi</p></blockquote><hr></div>" >
   "1. One\n2. Two\n\n> Hi\n\n---" renderMarkdown render
+;
+
+.example "htmlTableAligned" < "<div><table><thead><tr><th style=\"text-align:left\">Name</th><th style=\"text-align:center\">Kind</th><th style=\"text-align:right\">Score</th></tr></thead><tbody><tr><td style=\"text-align:left\"><strong>Ply</strong></td><td style=\"text-align:center\"><code>lang</code></td><td style=\"text-align:right\">100</td></tr></tbody></table></div>" >
+  "| Name | Kind | Score |\n| :--- | :---: | ---: |\n| **Ply** | `lang` | 100 |" renderMarkdown
+  render
+;
+
+.example "htmlTableHeaderOnly" < "<div><table><thead><tr><th>A</th><th>B</th></tr></thead></table></div>" >
+  "| A | B |\n| - | - |" renderMarkdown render
+;
+
+.example "htmlTableWikiAndEscape" < "<div><table><thead><tr><th>Topic</th><th>Note</th></tr></thead><tbody><tr><td><a href=\"/w/rust\">Rust</a></td><td>&lt;safe&gt;</td></tr></tbody></table></div>" >
+  [ [ "/w/" swap concat a swap href ] dip text ]
+  "| Topic | Note |\n| --- | --- |\n| [[rust|Rust]] | <safe> |" renderMarkdownWith render
 ;

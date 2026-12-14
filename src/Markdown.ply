@@ -2,12 +2,13 @@
 '' Produces pure Inline and Block values with URL safety checks and zero DOM dependencies.
 
 .use "@plylang/prelude"
-  equal notEqual lt between and or not add inc concat append map size isEmpty show
+  equal notEqual lt gt between and or not add sub inc mod concat append map traverse size isEmpty
+  show
 ;
 .use "@plylang/maybe" Maybe Just Nothing isNothing maybe fromMaybe whenMaybe ;
-.use "@plylang/arrays" index slice .arrSlice ;
+.use "@plylang/arrays" index slice .arrSlice replicate ;
 .use "@plylang/strings"
-  length lines slice skip trim startsWith stripPrefix contains indexOf charAt joinWith
+  length lines slice skip trim startsWith endsWith stripPrefix contains indexOf charAt joinWith
   replaceAll
 ;
 .use "@plylang/recursion" while ;
@@ -22,6 +23,14 @@
   | WikiLink .target Str .label Str
 ;
 
+'' Column alignment for a Markdown table.
+..data Align
+  | AlignDefault
+  | AlignLeft
+  | AlignCenter
+  | AlignRight
+;
+
 '' Block-level Markdown element.
 ..data Block
   | Heading .level Num .spans (Array Inline)
@@ -29,6 +38,10 @@
   | ListBlock .ordered Bool .rows (Array (Array Inline))
   | Quote (Array Inline)
   | Fence .lang Str .code Str
+  | Table
+      .headers (Array (Array Inline))
+      .aligns (Array Align)
+      .rows (Array (Array (Array Inline)))
   | Rule
 ;
 
@@ -67,6 +80,24 @@
   .at Num
   .ordered Bool
   .rows (Array (Array Inline))
+;
+
+.data BackCount .text Str .at Num .count Num ;
+
+.data CellScan
+  .source Str
+  .at Num
+  .cell Str
+  .cells (Array Str)
+;
+
+.data TableHead .headers (Array (Array Inline)) .aligns (Array Align) ;
+
+.data TableRun
+  .lines (Array Str)
+  .at Num
+  .cols Num
+  .rows (Array (Array (Array Inline)))
 ;
 
 .data LinkCut .scan Scan .close Num .end Num ;
@@ -420,13 +451,198 @@
   if
 ;
 
+.def prevBack ( BackCount -- Bool )
+  dup at>> 0 lt not
+  [ [ text>> ] [ at>> ] bi charAt [ "\\" equal ] false maybe ]
+  [ drop false ]
+  if
+;
+
+.def stepBack ( BackCount -- BackCount )
+  dup at>> 1 sub >>at
+  dup count>> inc >>count
+;
+
+.def trailingUnescapedPipe ( Str -- Bool )
+  dup "|" endsWith
+  [ dup length 2 sub 0 BackCount
+    [ prevBack ] [ stepBack ] while
+    count>> 2 mod 0 equal ]
+  [ drop false ]
+  if
+;
+
+.def stripOuterPipes ( Str -- Str )
+  trim
+  dup "|" startsWith [ 1 skip ] [ ] if
+  dup trailingUnescapedPipe [ 0 over length 1 sub slice ] [ ] if
+;
+
+.def cellReading ( CellScan -- Bool ) [ at>> ] [ source>> length ] bi lt ;
+
+.def cellOpens ( CellScan Str -- Bool ) [ [ source>> ] [ at>> ] bi skip ] dip startsWith ;
+
+.def cellChar ( CellScan -- CellScan )
+  dup [ source>> ] [ at>> ] bi charAt
+  [ Just -> Just>> over cell>> swap concat >>cell,
+    Nothing -> drop ] call
+  dup at>> inc >>at
+;
+
+.def cellWikiClose ( CellScan -- ( Maybe Num ) )
+  [ source>> ] [ at>> 2 add ] bi "]]" swap foundAt
+;
+
+.def cellTakeWiki ( CellScan Num -- CellScan )
+  2 add
+  dup
+  [ over [ source>> ] [ at>> ] bi rot slice
+    over cell>> swap concat >>cell ] dip
+  >>at
+;
+
+.def cellFlush ( CellScan -- CellScan )
+  dup cell>> trim over cells>> swap append >>cells
+  "" >>cell
+;
+
+.def cellStep ( CellScan -- CellScan )
+  dup "\\|" cellOpens
+  [ dup cell>> "|" concat >>cell
+    dup at>> 2 add >>at ]
+  [ dup "[[" cellOpens
+    [ dup cellWikiClose
+      [ Just -> Just>> cellTakeWiki,
+        Nothing -> drop cellChar ] call ]
+    [ dup "|" cellOpens
+      [ cellFlush dup at>> inc >>at ]
+      [ cellChar ]
+      if ]
+    if ]
+  if
+;
+
+.def splitTableRow ( Str -- ( Array Str ) )
+  stripOuterPipes 0 "" <> CellScan
+  [ cellReading ] [ cellStep ] while
+  cellFlush cells>>
+;
+
+.def alignFrom ( Bool Bool -- Align )
+  true true -> drop2 AlignCenter,
+  true false -> drop2 AlignLeft,
+  false true -> drop2 AlignRight,
+  false false -> drop2 AlignDefault
+;
+
+.def onlyDashes ( Str -- Bool )
+  dup length 0 gt
+  [ "-" "" replaceAll "" equal ]
+  [ drop false ]
+  if
+;
+
+.def parseDelimiterCell ( Str -- ( Maybe Align ) )
+  trim
+  dup ":" startsWith
+  dup [ [ 1 skip ] dip ] [ ] if
+  over ":" endsWith
+  dup [ [ 0 over length 1 sub slice ] dip2 ] [ ] if
+  rot onlyDashes
+  [ alignFrom Just ]
+  [ drop2 Nothing ]
+  if
+;
+
+.def parseDelimiterRow ( Str -- ( Maybe ( Array Align ) ) )
+  dup "|" contains
+  [ splitTableRow
+    dup isEmpty
+    [ drop Nothing ]
+    [ [ parseDelimiterCell ] traverse ]
+    if ]
+  [ drop Nothing ]
+  if
+;
+
 .def lineOf ( ( Array Str ) Num -- Str ) index "" fromMaybe ;
+
+.def tableHeadAt ( ( Array Str ) Num -- ( Maybe TableHead ) )
+  dup inc pick size lt
+  [ dup2 lineOf
+    dup "|" contains
+    [ splitTableRow
+      [ inc lineOf parseDelimiterRow ] dip
+      swap
+      [ Just -> Just>>
+          over size over size equal
+          [ [ [ parseInline ] map ] dip TableHead Just ]
+          [ drop2 Nothing ]
+          if,
+        Nothing -> drop2 Nothing ] call ]
+    [ drop drop2 Nothing ]
+    if ]
+  [ drop2 Nothing ]
+  if
+;
+
+.def isTableStart ( ( Array Str ) Num -- Bool ) tableHeadAt isNothing not ;
+
+.def padRow ( ( Array ( Array Inline ) ) Num -- ( Array ( Array Inline ) ) )
+  over size sub <> replicate concat
+;
+
+.def normalizeRow ( ( Array ( Array Inline ) ) Num -- ( Array ( Array Inline ) ) )
+  over size over gt
+  [ 0 swap arrSlice ]
+  [ over size over lt
+    [ padRow ]
+    [ drop ]
+    if ]
+  if
+;
+
+.def tableBodyLine ( Str -- Bool )
+  dup trim "" notEqual
+  [ dup "|" contains [ plain ] [ drop false ] if ]
+  [ drop false ]
+  if
+;
+
+.def tableMore ( TableRun -- Bool )
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ [ lines>> ] [ at>> ] bi lineOf tableBodyLine ]
+  [ drop false ]
+  if
+;
+
+.def tableStep ( TableRun -- TableRun )
+  dup [ lines>> ] [ at>> ] bi lineOf splitTableRow [ parseInline ] map
+  over cols>> normalizeRow
+  over rows>> swap append >>rows
+  dup at>> inc >>at
+;
+
+.def tableFrom ( ( Array Str ) Num -- ( Maybe Read ) )
+  dup2 tableHeadAt
+  [ Just -> Just>>
+      [ 2 add ] dip
+      dup headers>> size swap
+      [ <> TableRun [ tableMore ] [ tableStep ] while ] dip
+      [ headers>> ] [ aligns>> ] bi
+      rot [ rows>> ] [ at>> ] bi
+      [ Table ] dip Read Just,
+    Nothing -> drop drop2 Nothing ] call
+;
 
 .def paraLine ( Str -- Bool ) dup trim "" equal [ drop false ] [ plain ] if ;
 
 .def paraMore ( Run -- Bool )
   dup [ at>> ] [ lines>> size ] bi lt
-  [ [ lines>> ] [ at>> ] bi lineOf paraLine ]
+  [ dup [ lines>> ] [ at>> ] bi lineOf paraLine
+    [ [ lines>> ] [ at>> ] bi isTableStart not ]
+    [ drop false ]
+    if ]
   [ drop false ]
   if
 ;
@@ -560,7 +776,10 @@
 .def readRest ( Doc -- Doc )
   dup [ lines>> ] [ at>> ] bi listFrom
   [ Just -> Just>> absorb,
-    Nothing -> drop dup [ lines>> ] [ at>> ] bi paraFrom absorb ] call
+    Nothing -> drop
+      dup [ lines>> ] [ at>> ] bi tableFrom
+      [ Just -> Just>> absorb,
+        Nothing -> drop dup [ lines>> ] [ at>> ] bi paraFrom absorb ] call ] call
 ;
 
 .def stepDoc ( Doc -- Doc )
@@ -610,12 +829,31 @@
 
 .def markOf ( Bool -- Str ) [ "ol:" ] [ "ul:" ] if ;
 
+.def alignSay ( Align -- Str )
+  AlignDefault -> drop "-",
+  AlignLeft -> drop "L",
+  AlignCenter -> drop "C",
+  AlignRight -> drop "R"
+;
+
+.def alignsSay ( ( Array Align ) -- Str ) [ alignSay ] map "," joinWith ;
+
+.def tableRowsSay ( ( Array ( Array ( Array Inline ) ) ) -- Str )
+  [ rowsSay ] map "/" joinWith
+;
+
 .def blockSay ( Block -- Str )
   Heading -> Heading>> [ show "h" swap concat ":" concat ] [ spansSay ] bis concat,
   Paragraph -> Paragraph>> spansSay "p:" swap concat,
   ListBlock -> ListBlock>> [ markOf ] [ rowsSay ] bis concat,
   Quote -> Quote>> spansSay "q:" swap concat,
   Fence -> Fence>> [ "f(" swap concat "):" concat ] dip concat,
+  Table -> Table>>
+    tableRowsSay
+    [ alignsSay ] dip
+    [ rowsSay ] dip2
+    [ [ "tbl(" swap concat "|" concat ] dip concat "):" concat ] dip
+    concat,
   Rule -> drop "hr"
 ;
 
@@ -672,3 +910,47 @@
 .example "fencedCode" < "f(rust):fn main() {}" > "```rust\nfn main() {}\n```" saidBlocks ;
 
 .example "emptyFence" < "" > "```\n```" saidBlocks ;
+
+.example "tableBasic" < "tbl(t:A;t:B|-,-):t:1;t:2/t:3;t:4" >
+  "| A | B |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |" saidBlocks
+;
+
+.example "tableAlignments" < "tbl(t:Left;t:Center;t:Right|L,C,R):t:a;t:b;t:c" >
+  "| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |" saidBlocks
+;
+
+.example "tableNoOuterPipes" < "tbl(t:Name;t:Val|-,R):s:x;c:1" >
+  "Name | Val\n--- | ---:\n**x** | `1`" saidBlocks
+;
+
+.example "tableHeaderOnly" < "tbl(t:A;t:B|-,-):" >
+  "| A | B |\n| --- | --- |" saidBlocks
+;
+
+.example "tableEscapedAndWikiPipe" < "tbl(t:Col;t:Link|-,-):t:a|b;w:rust|Rust" >
+  "| Col | Link |\n| --- | --- |\n| a\\|b | [[rust|Rust]] |" saidBlocks
+;
+
+.example "tableNormalizeRows" < "tbl(t:A;t:B|-,-):t:1;/t:2;t:3" >
+  "| A | B |\n| --- | --- |\n| 1 |\n| 2 | 3 | 4 |" saidBlocks
+;
+
+.example "tableMismatchFallsBack" < "p:t:| A | B | | --- |" >
+  "| A | B |\n| --- |" saidBlocks
+;
+
+.example "tableAfterParagraph" < "p:t:Intro\ntbl(t:A;t:B|-,-):t:1;t:2" >
+  "Intro\n| A | B |\n| - | - |\n| 1 | 2 |" saidBlocks
+;
+
+.example "tableSingleColumn" < "tbl(t:Solo|C):t:val" >
+  "| Solo |\n| :---: |\n| val |" saidBlocks
+;
+
+.example "tableEmptyCellsAndTrailingEscapedPipe" < "tbl(;t:B|-,-):t:a;t:|" >
+  "| | B |\n| - | - |\n| a | \\|" saidBlocks
+;
+
+.example "tableInvalidDelimiterFallsBack" < "p:t:| A | B | | --- | :: |" >
+  "| A | B |\n| --- | :: |" saidBlocks
+;
