@@ -7,17 +7,17 @@ Produces pure Inline and Block values with URL safety checks and zero DOM depend
 
 ### Types
 
-#### `.Inline ( Plain Str | Italic Str | Strong Str | Code Str | Link .text Str .href Str | WikiLink .target Str .label Str ) ;`
+#### `.data Inline | Plain Str | Italic Str | Strong Str | Code Str | Link .text Str .href Str | WikiLink .target Str .label Str ;`
 
 Inline span inside a Markdown block.
 
-#### `.Block ( Heading .level Num .spans ( Array Inline ) | Paragraph ( Array Inline ) | ListBlock .ordered Bool .rows ( Array ( Array Inline ) ) | Quote ( Array Inline ) | Fence .lang Str .code Str | Rule ) ;`
+#### `.data Block | Heading .level Num .spans ( Array Inline ) | Paragraph ( Array Inline ) | ListBlock .ordered Bool .rows ( Array ( Array Inline ) ) | Quote ( Array Inline ) | Fence .lang Str .code Str | Rule ;`
 
 Block-level Markdown element.
 
 ### Words
 
-#### `.safeHref ( Str -- Bool ) ::`
+#### `.def safeHref ( Str -- Bool ) ;`
 
 Returns true for http://, https://, and single-slash rooted URLs without whitespace or backslashes.
 
@@ -28,11 +28,11 @@ Returns true for http://, https://, and single-slash rooted URLs without whitesp
 "//evil.test" safeHref            ' => false
 ```
 
-#### `.parseInline ( Str -- ( Array Inline ) ) ::`
+#### `.def parseInline ( Str -- ( Array Inline ) ) ;`
 
 Parses inline Markdown spans (bold, italic, code, safe links, and [[wikilinks]]).
 
-#### `.parseMarkdown ( Str -- ( Array Block ) ) ::`
+#### `.def parseMarkdown ( Str -- ( Array Block ) ) ;`
 
 Parses a Markdown document string into an array of Block values.
 
@@ -72,31 +72,31 @@ Never emits raw HTML strings: all text content is escaped by @plylang/dom.
 
 ### Words
 
-#### `.defaultWikiLink ( Str Str -- ( Html Unit ) ) ::`
+#### `.def defaultWikiLink ( Str Str -- ( Html Unit ) ) ;`
 
 Default WikiLink renderer: renders the display label inside a plain <span>.
 
-#### `.renderSpansInto ( ( Html Unit ) ( Str Str -- ( Html Unit ) ) ( Array Inline ) -- ( Html Unit ) ) ::`
+#### `.def renderSpansInto ( ( Html Unit ) ( Str Str -- ( Html Unit ) ) ( Array Inline ) -- ( Html Unit ) ) ;`
 
 Appends an array of Inline spans into an existing Html element using the given WikiLink renderer.
 
-#### `.renderBlock ( ( Str Str -- ( Html Unit ) ) Block -- ( Html Unit ) ) ::`
+#### `.def renderBlock ( ( Str Str -- ( Html Unit ) ) Block -- ( Html Unit ) ) ;`
 
 Renders a single Markdown Block into an Html element using the given WikiLink renderer.
 
-#### `.renderBlocksInto ( ( Html Unit ) ( Str Str -- ( Html Unit ) ) ( Array Block ) -- ( Html Unit ) ) ::`
+#### `.def renderBlocksInto ( ( Html Unit ) ( Str Str -- ( Html Unit ) ) ( Array Block ) -- ( Html Unit ) ) ;`
 
 Appends an array of parsed Markdown blocks into an existing Html container.
 
-#### `.renderMarkdownInto ( ( Html Unit ) ( Str Str -- ( Html Unit ) ) Str -- ( Html Unit ) ) ::`
+#### `.def renderMarkdownInto ( ( Html Unit ) ( Str Str -- ( Html Unit ) ) Str -- ( Html Unit ) ) ;`
 
 Parses and appends Markdown directly into an existing Html container with a custom WikiLink renderer.
 
-#### `.renderMarkdownWith ( ( Str Str -- ( Html Unit ) ) Str -- ( Html Unit ) ) ::`
+#### `.def renderMarkdownWith ( ( Str Str -- ( Html Unit ) ) Str -- ( Html Unit ) ) ;`
 
 Parses and renders Markdown into a <div> using a custom WikiLink renderer.
 
-#### `.renderMarkdown ( Str -- ( Html Unit ) ) ::`
+#### `.def renderMarkdown ( Str -- ( Html Unit ) ) ;`
 
 Parses and renders Markdown into a <div> using the default plain-text WikiLink renderer.
 
