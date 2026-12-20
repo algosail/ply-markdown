@@ -36,7 +36,7 @@ Footnote definition collected from [^label]: ... blocks.
 
 Link reference definition collected from [label]: url "optional title".
 
-#### `.data Block | Heading .level Num .spans ( Array Inline ) | Paragraph ( Array Inline ) | ListBlock .kind ListKind .tight Bool .items ( Array ListItem ) | Quote ( Array Block ) | Alert .kind AlertKind .blocks ( Array Block ) | Fence .lang ( Maybe Str ) .code Str | Table .headers ( Array ( Array Inline ) ) .aligns ( Array TableAlign ) .rows ( Array ( Array ( Array Inline ) ) ) | Footnotes ( Array FootnoteDef ) | Rule ;`
+#### `.data Block | Heading .level Num .spans ( Array Inline ) | Paragraph ( Array Inline ) | ListBlock .kind ListKind .tight Bool .items ( Array ListItem ) | Quote ( Array Block ) | Alert .kind AlertKind .blocks ( Array Block ) | Details .open Bool .summary ( Maybe ( Array Inline ) ) .blocks ( Array Block ) | Fence .lang ( Maybe Str ) .code Str | Table .headers ( Array ( Array Inline ) ) .aligns ( Array TableAlign ) .rows ( Array ( Array ( Array Inline ) ) ) | Footnotes ( Array FootnoteDef ) | Rule ;`
 
 Block-level Markdown element.
 

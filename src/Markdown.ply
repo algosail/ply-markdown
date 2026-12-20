@@ -10,7 +10,7 @@
   ListKind BulletList OrderedList ListItem
   AlertKind AlertNote AlertTip AlertImportant AlertWarning AlertCaution
   FootnoteDef LinkDef
-  Block Heading Paragraph ListBlock Quote Alert Fence Table Footnotes Rule
+  Block Heading Paragraph ListBlock Quote Alert Details Fence Table Footnotes Rule
   safeHref
 ;
 ..use "Inline" parseInline ;
@@ -97,6 +97,12 @@
     [ concat ] dip concat,
   Quote -> Quote>> [ blockSay ] map ";" joinWith "q[" swap concat "]" concat,
   Alert -> Alert>> [ alertKindSay "a(" swap concat ")[" concat ] [ [ blockSay ] map ";" joinWith "]" concat ] bis concat,
+  Details -> Details>>
+    [ blockSay ] map ";" joinWith "]" concat
+    [ [ Just -> Just>> spansSay, Nothing -> drop "" ] call ] dip
+    [ [ "d+(" ] [ "d(" ] if ] dip2
+    [ concat ")[" concat ] dip
+    concat,
   Fence -> Fence>> [ [ Just -> Just>>, Nothing -> drop "" ] call ] dip
     [ "f(" swap concat "):" concat ] dip concat,
   Table -> Table>>
@@ -235,4 +241,12 @@
 
 .test "allFiveAlerts" < "a(note)[p:t:n]\na(tip)[p:t:t]\na(important)[p:t:i]\na(warning)[p:t:w]\na(caution)[p:t:c]" >
   "> [!NOTE]\n> n\n\n> [!TIP]\n> t\n\n> [!IMPORTANT]\n> i\n\n> [!WARNING]\n> w\n\n> [!CAUTION]\n> c" saidBlocks
+;
+
+.test "detailsClosedOpenAndNested" < "d(t:Ответы |r:本|ほん)[ol1t:p:t:раз,p:t:два;d+(t:Подсказка)[p:t:внутри]]\nd()[p:t:без заголовка]" >
+  "::: details Ответы {本|ほん}\n1. раз\n2. два\n::: details+ Подсказка\nвнутри\n:::\n:::\n\n::: details\nбез заголовка\n:::" saidBlocks
+;
+
+.test "detailsCodeFenceDoesNotClose" < "d(t:Код)[f():\n:::\n]" >
+  "::: details Код\n```\n\n:::\n\n```\n:::" saidBlocks
 ;

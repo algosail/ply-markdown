@@ -14,7 +14,7 @@
   ListKind BulletList OrderedList ListItem
   AlertKind AlertNote AlertTip AlertImportant AlertWarning AlertCaution
   FootnoteDef
-  Block Heading Paragraph ListBlock Quote Alert Fence Table Footnotes Rule
+  Block Heading Paragraph ListBlock Quote Alert Details Fence Table Footnotes Rule
 ;
 .use "Block" parseMarkdown ;
 
@@ -139,6 +139,19 @@
   rot swap renderBlocksInto
 ;
 
+.def renderDetails (
+  ( Str Str -- ( Html Unit ) )
+  Bool
+  ( Maybe ( Array Inline ) )
+  ( Array Block )
+  -- ( Html Unit )
+)
+  [ [ H/details "open" rot H/boolAttr ] dip
+    [ Just -> Just>> pick H/summary swap rot renderSpansInto H/child,
+      Nothing -> drop ] call ] dip
+  [ swap ] dip renderBlocksInto
+;
+
 .def renderFence ( ( Maybe Str ) Str -- ( Html Unit ) )
   swap
   [ Just -> Just>> "language-" swap concat H/code swap A/classAttr,
@@ -226,6 +239,7 @@
   ListBlock -> ListBlock>> renderList,
   Quote -> Quote>> [ H/blockquote ] dip2 renderBlocksInto,
   Alert -> Alert>> renderAlert,
+  Details -> Details>> renderDetails,
   Fence -> Fence>> renderFence nip,
   Table -> Table>> renderTable,
   Footnotes -> Footnotes>> renderFootnotes,
@@ -304,4 +318,12 @@
 
 .test "htmlListItemWithCodeAndTable" < "<div><ul><li><p>Example:</p><pre><code class=\"language-js\">1 + 2</code></pre><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table></li></ul></div>" >
   "- Example:\n\n  ```js\n  1 + 2\n  ```\n\n  | A | B |\n  | - | - |\n  | 1 | 2 |" renderMarkdown render
+;
+
+.test "htmlDetailsContainer" < "<div><details><summary>Показать <ruby>ответ<rp>(</rp><rt>こたえ</rt><rp>)</rp></ruby></summary><ol><li><strong>この</strong></li></ol><details open=\"\"><summary>Ещё</summary><p>Текст</p></details></details></div>" >
+  "::: details Показать {ответ|こたえ}\n1. **この**\n::: details+ Ещё\nТекст\n:::\n:::" renderMarkdown render
+;
+
+.test "htmlDetailsNoSummary" < "<div><details><p>Hidden</p></details></div>" >
+  "::: details\nHidden\n:::" renderMarkdown render
 ;

@@ -68,6 +68,7 @@
   | ListBlock .kind ListKind .tight Bool .items (Array ListItem)
   | Quote (Array Block)
   | Alert .kind AlertKind .blocks (Array Block)
+  | Details .open Bool .summary (Maybe (Array Inline)) .blocks (Array Block)
   | Fence .lang (Maybe Str) .code Str
   | Table
       .headers (Array (Array Inline))

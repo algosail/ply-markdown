@@ -13,13 +13,13 @@
 .use "@plylang/numbers" fromString ;
 .use "@plylang/strings"
   length lines slice skip trim startsWith endsWith stripPrefix contains indexOf charAt joinWith
-  replaceAll toUpper
+  replaceAll toLower toUpper
 ;
 .use "@plylang/recursion" while ;
 .use "Ast"
   Inline Plain TableAlign ListKind BulletList OrderedList ListItem AlertKind AlertNote AlertTip
   AlertImportant AlertWarning AlertCaution FootnoteDef LinkDef Block Heading Paragraph ListBlock
-  Quote Alert Fence Table Footnotes Rule safeHref normalizeLabel
+  Quote Alert Details Fence Table Footnotes Rule safeHref normalizeLabel
 ;
 .use "Inline" parseInlineWith ;
 .use "Table" TableRead tableFrom isTableStart ;
@@ -42,6 +42,19 @@
 .data IndCodeRun .lines (Array Str) .at Num .parts (Array Str) .blanks Num ;
 
 .data QuoteRun .lines (Array Str) .at Num .parts (Array Str) ;
+
+.data DetailsOpen .len Num .open Bool .title (Maybe Str) ;
+
+.data DetailsRun
+  .lines (Array Str)
+  .at Num
+  .minLen Num
+  .depth Num
+  .parts (Array Str)
+  .fenceCh (Maybe Str)
+  .fenceLen Num
+  .done Bool
+;
 
 .data Marker
   .indent Num
@@ -493,6 +506,131 @@
 .def isListLine ( Str -- Bool ) parseMarker isNothing not ;
 
 ' --------------------------------------------------------------------------------------------------
+' Collapsible details container (::: details [Title] ... ::: and ::: details+ [Title] ... :::)
+.def nonEmptyTitle ( Str -- ( Maybe Str ) )
+  trim dup "" notEqual swap whenMaybe
+;
+
+.def parseDetailsTail ( Num Str -- ( Maybe DetailsOpen ) )
+  dup "" equal
+  [ drop false Nothing DetailsOpen Just ]
+  [ dup "+" startsWith
+    [ 1 skip
+      dup "" equal
+      [ drop true Nothing DetailsOpen Just ]
+      [ dup " " startsWith over "\t" startsWith or
+        [ nonEmptyTitle true swap DetailsOpen Just ]
+        [ drop2 Nothing ]
+        if ]
+      if ]
+    [ dup " " startsWith over "\t" startsWith or
+      [ nonEmptyTitle false swap DetailsOpen Just ]
+      [ drop2 Nothing ]
+      if ]
+    if ]
+  if
+;
+
+.def parseDetailsOpen ( Str -- ( Maybe DetailsOpen ) )
+  dup indentOf 4 lt
+  [ stripUpTo3
+    dup ":" 0 countLeadingChar
+    dup 3 lt
+    [ drop2 Nothing ]
+    [ [ skip trim ] keep
+      swap
+      dup toLower "details" startsWith
+      [ 7 skip parseDetailsTail ]
+      [ drop2 Nothing ]
+      if ]
+    if ]
+  [ drop Nothing ]
+  if
+;
+
+.def isDetailsOpen ( Str -- Bool ) parseDetailsOpen isNothing not ;
+
+.def isDetailsClose ( Str Num -- Bool )
+  over indentOf 4 lt
+  [ [ stripUpTo3 ] dip
+    over ":" 0 countLeadingChar
+    dup rot lt
+    [ drop2 false ]
+    [ skip trim "" equal ]
+    if ]
+  [ drop2 false ]
+  if
+;
+
+.def detailsUpdateFence ( DetailsRun Str -- DetailsRun )
+  over fenceCh>>
+  [ Just -> Just>>
+      pick fenceLen>> isFenceClose
+      [ Nothing >>fenceCh 0 >>fenceLen ]
+      [ ]
+      if,
+    Nothing -> drop
+      parseFenceOpen
+      [ Just -> Just>>
+          [ ch>> Just ] [ len>> ] bi
+          [ >>fenceCh ] dip >>fenceLen,
+        Nothing -> drop ] call ] call
+;
+
+.def detailsStep ( DetailsRun -- DetailsRun )
+  dup [ at>> ] [ lines>> size ] bi lt not
+  [ true >>done ]
+  [ dup [ lines>> ] [ at>> ] bi lineOf
+    over fenceCh>> isNothing not
+    [ dup [ over parts>> swap append >>parts ] dip
+      detailsUpdateFence
+      dup at>> inc >>at ]
+    [ dup isFenced
+      [ dup [ over parts>> swap append >>parts ] dip
+        detailsUpdateFence
+        dup at>> inc >>at ]
+      [ dup isDetailsOpen
+        [ over parts>> swap append >>parts
+          dup depth>> inc >>depth
+          dup at>> inc >>at ]
+        [ dup pick minLen>> isDetailsClose
+          [ drop
+            dup depth>> 0 equal
+            [ dup at>> inc >>at true >>done ]
+            [ dup depth>> dec >>depth
+              dup [ lines>> ] [ at>> ] bi lineOf
+              over parts>> swap append >>parts
+              dup at>> inc >>at ]
+            if ]
+          [ over parts>> swap append >>parts
+            dup at>> inc >>at ]
+          if ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+.def runDetails ( ( Array Str ) Num Num -- DetailsRun )
+  [ inc ] dip 0 <> Nothing 0 false DetailsRun
+  [ done>> not ] [ detailsStep ] while
+;
+
+.def buildDetails ( ( Map Str LinkDef ) DetailsOpen ( Array Str ) -- Block )
+  pick swap parseBlocksWith
+  [ [ open>> ] [ title>> ] bi rot [ swap parseInlineWith ] cons map ] dip
+  Details
+;
+
+.def detailsFrom ( ( Map Str LinkDef ) ( Array Str ) Num DetailsOpen -- Read )
+  [ len>> ] keep
+  [ runDetails [ parts>> ] [ at>> ] bi ] dip
+  swap
+  [ swap buildDetails ] dip
+  Read
+;
+
+' --------------------------------------------------------------------------------------------------
 ' Plain paragraph line guard (shared with Table)
 .def plainLine ( Str -- Bool )
   dup isBlank
@@ -505,7 +643,10 @@
         [ drop false ]
         [ dup isQuote
           [ drop false ]
-          [ isListLine not ]
+          [ dup isDetailsOpen
+            [ drop false ]
+            [ isListLine not ]
+            if ]
           if ]
         if ]
       if ]
@@ -861,6 +1002,11 @@
   dup [ defs>> ] [ lines>> ] [ at>> ] tri quoteFrom absorb
 ;
 
+.def readDetails ( Doc DetailsOpen -- Doc )
+  [ dup [ defs>> ] [ lines>> ] [ at>> ] tri ] dip
+  detailsFrom absorb
+;
+
 .def readRest ( Doc -- Doc )
   dup [ defs>> ] [ lines>> ] [ at>> ] tri listFrom
   [ Just -> Just>> absorb,
@@ -886,7 +1032,9 @@
               [ Rule held ]
               [ dup lineNow isQuote
                 [ readQuote ]
-                [ readRest ]
+                [ dup lineNow parseDetailsOpen
+                  [ Just -> Just>> readDetails,
+                    Nothing -> drop readRest ] call ]
                 if ]
               if ] call ]
         if ] call ]
