@@ -16,10 +16,10 @@
 '' Inline span inside a Markdown block.
 ..data Inline
   | Plain Str
-  | Italic Str
-  | Strong Str
+  | Italic (Array Inline)
+  | Strong (Array Inline)
   | Code Str
-  | Link .text Str .href Str
+  | Link .spans (Array Inline) .href Str
   | WikiLink .target Str .label Str
   | Ruby .base Str .reading Str
 ;
@@ -37,7 +37,7 @@
   | Heading .level Num .spans (Array Inline)
   | Paragraph (Array Inline)
   | ListBlock .ordered Bool .rows (Array (Array Inline))
-  | Quote (Array Inline)
+  | Quote (Array Block)
   | Fence .lang Str .code Str
   | Table
       .headers (Array (Array Inline))
@@ -105,10 +105,19 @@
 
 .data Ready
   .scan Scan
-  .text Str
+  .spans (Array Inline)
   .href Str
   .next Num
 ;
+
+.data StarSeek
+  .scan Scan
+  .pos Num
+  .found (Maybe Num)
+  .done Bool
+;
+
+.data StarAt .scan Scan .pos Num ;
 
 .def openScan ( Str -- Scan ) 0 "" <> Scan ;
 
@@ -138,9 +147,57 @@
   Just -> Just>> dup2 equal [ drop2 Nothing ] [ nip Just ] if
 ;
 
+.def skipStars ( Scan Num -- Num )
+  StarAt
+  [ [ scan>> ] [ pos>> ] bi "*" isChar ]
+  [ dup pos>> inc >>pos ]
+  while
+  pos>>
+;
+
+.def starStep ( StarSeek -- StarSeek )
+  dup [ scan>> ] [ pos>> ] bi "*" swap fromHere
+  [ Nothing -> drop true >>done,
+    Just -> Just>>
+      over scan>> over inc "*" isChar
+      [ over scan>> swap skipStars >>pos ]
+      [ dup pick scan>> at>> inc equal
+        [ drop true >>done ]
+        [ Just >>found true >>done ]
+        if ]
+      if ] call
+;
+
+.def closeSingleStar ( Scan -- ( Maybe Num ) )
+  dup at>> inc Nothing false StarSeek
+  [ done>> not ] [ starStep ] while
+  found>>
+;
+
+.def trailingStar ( Scan Num -- Num )
+  StarAt
+  [ [ scan>> ] [ pos>> 2 add ] bi "*" isChar ]
+  [ dup pos>> inc >>pos ]
+  while
+  pos>>
+;
+
+.def closeDoubleStar ( Scan -- ( Maybe Num ) )
+  dup dup at>> 2 add
+  dup [ "**" swap fromHere ] dip swap liveIndex
+  [ Just -> Just>> trailingStar Just,
+    Nothing -> drop2 Nothing ] call
+;
+
 .def closeAt ( Scan Str -- ( Maybe Num ) )
-  over at>> over length add
-  dup [ fromHere ] dip swap liveIndex
+  dup "*" equal
+  [ drop closeSingleStar ]
+  [ dup "**" equal
+    [ drop closeDoubleStar ]
+    [ over at>> over length add
+      dup [ fromHere ] dip swap liveIndex ]
+    if ]
+  if
 ;
 
 .def pieceOf ( Attempt Num -- Str )
@@ -233,12 +290,12 @@
 .def labelText ( Scan Num -- Str ) over at>> inc swap scanSlice ;
 
 .def readyLink ( LinkCut Str -- Ready )
-  [ [ scan>> ] [ [ scan>> ] [ close>> ] bi labelText ] [ end>> inc ] tri ] dip
+  [ [ scan>> ] [ [ scan>> ] [ close>> ] bi labelText parseInline ] [ end>> inc ] tri ] dip
   swap Ready
 ;
 
 .def emitLink ( Ready -- Scan )
-  dup text>> over href>> pick next>>
+  dup spans>> over href>> pick next>>
   [ scan>> ] dip3
   [ Link ] dip keepSpan
 ;
@@ -352,8 +409,8 @@
   dup "`" [ Code ] trySpan
   [ dup tryWiki
     [ dup tryRuby
-      [ dup "**" [ Strong ] trySpan
-        [ dup "*" [ Italic ] trySpan
+      [ dup "**" [ parseInline Strong ] trySpan
+        [ dup "*" [ parseInline Italic ] trySpan
           [ dup tryLink
             [ appendChar ] orElse ]
           orElse ]
@@ -407,7 +464,18 @@
 
 .def isRule ( Str -- Bool ) trim [ "---" equal ] [ "***" equal ] bi or ;
 
-.def quoteText ( Str -- ( Maybe Str ) ) trim "> " stripPrefix ;
+.def stripOneSpace ( Str -- Str )
+  dup " " startsWith
+  [ 1 skip ]
+  [ dup "\t" startsWith [ 1 skip ] [ ] if ]
+  if
+;
+
+.def quoteText ( Str -- ( Maybe Str ) )
+  skipped ">" stripPrefix
+  [ Just -> Just>> stripOneSpace Just,
+    Nothing -> drop Nothing ] call
+;
 
 .def isQuote ( Str -- Bool ) quoteText isNothing not ;
 
@@ -760,7 +828,7 @@
 .def quoteFrom ( ( Array Str ) Num -- Read )
   <> QuoteRun
   [ quoteMore ] [ quoteStep ] while
-  [ parts>> " " joinWith parseInline Quote ] [ at>> ] bi Read
+  [ parts>> "\n" joinWith parseMarkdown Quote ] [ at>> ] bi Read
 ;
 
 .def itemText ( Item -- Str )
@@ -811,6 +879,7 @@
 
 .def skipBlock ( Block -- Bool )
   Paragraph -> Paragraph>> isEmpty,
+  Quote -> Quote>> isEmpty,
   Fence -> Fence>> nip trim "" equal,
   _ -> drop false
 ;
@@ -876,10 +945,10 @@
 ' Checks
 .def spanSay ( Inline -- Str )
   Plain -> Plain>> "t:" swap concat,
-  Italic -> Italic>> "e:" swap concat,
-  Strong -> Strong>> "s:" swap concat,
+  Italic -> Italic>> spansSay "e(" swap concat ")" concat,
+  Strong -> Strong>> spansSay "s(" swap concat ")" concat,
   Code -> Code>> "c:" swap concat,
-  Link -> Link>> [ "l:" swap concat "|" concat ] dip concat,
+  Link -> Link>> [ spansSay "l:" swap concat "|" concat ] dip concat,
   WikiLink -> WikiLink>> [ "w:" swap concat "|" concat ] dip concat,
   Ruby -> Ruby>> [ "r:" swap concat "|" concat ] dip concat
 ;
@@ -903,11 +972,13 @@
   [ rowsSay ] map "/" joinWith
 ;
 
+.def blocksSay ( ( Array Block ) -- Str ) [ blockSay ] map "\n" joinWith ;
+
 .def blockSay ( Block -- Str )
   Heading -> Heading>> [ show "h" swap concat ":" concat ] [ spansSay ] bis concat,
   Paragraph -> Paragraph>> spansSay "p:" swap concat,
   ListBlock -> ListBlock>> [ markOf ] [ rowsSay ] bis concat,
-  Quote -> Quote>> spansSay "q:" swap concat,
+  Quote -> Quote>> [ blockSay ] map ";" joinWith "q[" swap concat "]" concat,
   Fence -> Fence>> [ "f(" swap concat "):" concat ] dip concat,
   Table -> Table>>
     tableRowsSay
@@ -920,13 +991,13 @@
 
 .def saidSpans ( Str -- Str ) parseInline spansSay ;
 
-.def saidBlocks ( Str -- Str ) parseMarkdown [ blockSay ] map "\n" joinWith ;
+.def saidBlocks ( Str -- Str ) parseMarkdown blocksSay ;
 
-.example "emWord" < "e:мир" > "*мир*" saidSpans ;
+.example "emWord" < "e(t:мир)" > "*мир*" saidSpans ;
 
-.example "mixedEm" < "t:a |e:b|t: c" > "a *b* c" saidSpans ;
+.example "mixedEm" < "t:a |e(t:b)|t: c" > "a *b* c" saidSpans ;
 
-.example "strongAndEm" < "s:жир|t: и |e:курсив" >
+.example "strongAndEm" < "s(t:жир)|t: и |e(t:курсив)" >
   "**жир** и *курсив*" saidSpans
 ;
 
@@ -934,9 +1005,9 @@
 
 .example "emptyMark" < "t:****" > "****" saidSpans ;
 
-.example "siteLink" < "l:урок|/textbook/1" > "[урок](/textbook/1)" saidSpans ;
+.example "siteLink" < "l:t:урок|/textbook/1" > "[урок](/textbook/1)" saidSpans ;
 
-.example "webLink" < "l:a|https://example.com" > "[a](https://example.com)" saidSpans ;
+.example "webLink" < "l:t:a|https://example.com" > "[a](https://example.com)" saidSpans ;
 
 .example "scriptLink" < "t:[x](javascript:alert(1))" > "[x](javascript:alert(1))" saidSpans ;
 
@@ -964,7 +1035,7 @@
 
 .example "numberList" < "ol:t:один;t:два" > "1. один\n2. два" saidBlocks ;
 
-.example "quoteBlock" < "q:t:a |s:b" > "> a **b**" saidBlocks ;
+.example "quoteBlock" < "q[p:t:a |s(t:b)]" > "> a **b**" saidBlocks ;
 
 .example "ruleBlock" < "hr" > "---" saidBlocks ;
 
@@ -980,7 +1051,7 @@
   "| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |" saidBlocks
 ;
 
-.example "tableNoOuterPipes" < "tbl(t:Name;t:Val|-,R):s:x;c:1" >
+.example "tableNoOuterPipes" < "tbl(t:Name;t:Val|-,R):s(t:x);c:1" >
   "Name | Val\n--- | ---:\n**x** | `1`" saidBlocks
 ;
 
@@ -1034,4 +1105,36 @@
 
 .example "rubyInsideTable" < "tbl(t:Word;t:Meaning|-,-):r:本|ほん;t:book" >
   "| Word | Meaning |\n| --- | --- |\n| {本|ほん} | book |" saidBlocks
+;
+
+.example "rubyInsideStrongAndItalic" < "s(r:分|わ|t:ける)|t: и |e(r:上手|じょうず|t:な |r:人|ひと)" >
+  "**{分|わ}ける** и *{上手|じょうず}な {人|ひと}*" saidSpans
+;
+
+.example "rubyInsideLink" < "l:r:本|ほん|/word/hon" >
+  "[{本|ほん}](/word/hon)" saidSpans
+;
+
+.example "strongInsideItalic" < "e(t:デパート|s(t:へ)|t: いきます)" >
+  "*デパート**へ** いきます*" saidSpans
+;
+
+.example "boldItalicNested" < "s(e(r:本|ほん))" >
+  "***{本|ほん}***" saidSpans
+;
+
+.example "rubyInListAndQuote" < "ul:r:今日|きょう|t:は |s(r:分|わ|t:ける)\nq[p:s(t:注意:)|t: |s(r:入|い|t:れる)]" >
+  "- {今日|きょう}は **{分|わ}ける**\n\n> **注意:** **{入|い}れる**" saidBlocks
+;
+
+.example "quoteWithListAndBlankLine" < "q[p:s(t:Ответы:);ol:s(t:この)|t: — |r:本|ほん;s(t:あの)|t: — |r:山|やま;p:t:Итог]" >
+  "> **Ответы:**\n> 1. **この** — {本|ほん}\n> 2. **あの** — {山|やま}\n>\n> Итог" saidBlocks
+;
+
+.example "quoteWithUnorderedList" < "q[ul:s(t:のる)|t: → |c:くるまに;s(t:みる)|t: → |r:見|み|t:る]" >
+  "> - **のる** → `くるまに`\n> - **みる** → {見|み}る" saidBlocks
+;
+
+.example "nestedQuotes" < "q[q[p:r:本|ほん]]" >
+  "> > {本|ほん}" saidBlocks
 ;

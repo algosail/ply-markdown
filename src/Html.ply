@@ -18,11 +18,12 @@
 '' Default WikiLink renderer: renders the display label inside a plain <span>.
 ..def defaultWikiLink ( Str Str -- ( Html Unit ) ) nip span swap text ;
 
-.def linkNode ( Str Str -- ( Html Unit ) )
+.def linkNode ( ( Str Str -- ( Html Unit ) ) ( Array Inline ) Str -- ( Html Unit ) )
   dup "https://" startsWith over "http://" startsWith or
-  [ a swap href "_blank" target "noopener noreferrer" rel swap text ]
-  [ a swap href swap text ]
+  [ a swap href "_blank" target "noopener noreferrer" rel ]
+  [ a swap href ]
   if
+  unrot renderSpansInto
 ;
 
 .def rubyNode ( Str Str -- ( Html Unit ) )
@@ -33,10 +34,10 @@
 
 .def appendSpan ( ( Html Unit ) Inline ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
   Plain _ -> drop Plain>> text,
-  Italic _ -> drop Italic>> em swap text child,
-  Strong _ -> drop Strong>> strong swap text child,
+  Italic _ -> [ Italic>> ] dip swap [ em ] dip2 renderSpansInto child,
+  Strong _ -> [ Strong>> ] dip swap [ strong ] dip2 renderSpansInto child,
   Code _ -> drop Code>> code swap text child,
-  Link _ -> drop Link>> linkNode child,
+  Link _ -> [ Link>> ] dip unrot linkNode child,
   WikiLink _ -> [ WikiLink>> ] dip call child,
   Ruby _ -> drop Ruby>> rubyNode child
 ;
@@ -121,7 +122,7 @@
   Heading -> Heading>> [ headingTag ] dip rot swap renderSpansInto,
   Paragraph -> Paragraph>> [ p ] dip2 renderSpansInto,
   ListBlock -> ListBlock>> [ [ ol ] [ ul ] if ] dip rot [ appendListItem ] cons [ swap ] dip fold,
-  Quote -> Quote>> [ p ] dip2 renderSpansInto blockquote swap child,
+  Quote -> Quote>> [ blockquote ] dip2 renderBlocksInto,
   Fence -> Fence>> nip code swap text pre swap child nip,
   Table -> Table>> renderTable,
   Rule -> drop2 hr
@@ -188,4 +189,16 @@
 
 .example "htmlRubyInTableAndEscaped" < "<div><table><thead><tr><th>Kanji</th><th>Reading</th></tr></thead><tbody><tr><td><ruby>日本語<rp>(</rp><rt>にほんご</rt><rp>)</rp></ruby></td><td><ruby>&lt;x&gt;<rp>(</rp><rt>y</rt><rp>)</rp></ruby></td></tr></tbody></table></div>" >
   "| Kanji | Reading |\n| --- | --- |\n| {日本語|にほんご} | {<x>|y} |" renderMarkdown render
+;
+
+.example "htmlRubyInsideBoldItalicLink" < "<div><p><strong><ruby>分<rp>(</rp><rt>わ</rt><rp>)</rp></ruby>ける</strong> <em><ruby>上手<rp>(</rp><rt>じょうず</rt><rp>)</rp></ruby></em> <a href=\"/w/hon\"><ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby></a></p></div>" >
+  "**{分|わ}ける** *{上手|じょうず}* [{本|ほん}](/w/hon)" renderMarkdown render
+;
+
+.example "htmlQuoteWithListAndRuby" < "<div><blockquote><p><strong>Ответы:</strong></p><ol><li><strong>この</strong> — <ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby></li><li><strong>あの</strong> — <ruby>山<rp>(</rp><rt>やま</rt><rp>)</rp></ruby></li></ol></blockquote></div>" >
+  "> **Ответы:**\n> 1. **この** — {本|ほん}\n> 2. **あの** — {山|やま}" renderMarkdown render
+;
+
+.example "htmlBoldInsideItalic" < "<div><p><em>デパート<strong>へ</strong> いきます</em></p></div>" >
+  "*デパート**へ** いきます*" renderMarkdown render
 ;

@@ -7,7 +7,7 @@ Produces pure Inline and Block values with URL safety checks and zero DOM depend
 
 ### Types
 
-#### `.data Inline | Plain Str | Italic Str | Strong Str | Code Str | Link .text Str .href Str | WikiLink .target Str .label Str | Ruby .base Str .reading Str ;`
+#### `.data Inline | Plain Str | Italic ( Array Inline ) | Strong ( Array Inline ) | Code Str | Link .spans ( Array Inline ) .href Str | WikiLink .target Str .label Str | Ruby .base Str .reading Str ;`
 
 Inline span inside a Markdown block.
 
@@ -15,7 +15,7 @@ Inline span inside a Markdown block.
 
 Column alignment for a Markdown table.
 
-#### `.data Block | Heading .level Num .spans ( Array Inline ) | Paragraph ( Array Inline ) | ListBlock .ordered Bool .rows ( Array ( Array Inline ) ) | Quote ( Array Inline ) | Fence .lang Str .code Str | Table .headers ( Array ( Array Inline ) ) .aligns ( Array TableAlign ) .rows ( Array ( Array ( Array Inline ) ) ) | Rule ;`
+#### `.data Block | Heading .level Num .spans ( Array Inline ) | Paragraph ( Array Inline ) | ListBlock .ordered Bool .rows ( Array ( Array Inline ) ) | Quote ( Array Block ) | Fence .lang Str .code Str | Table .headers ( Array ( Array Inline ) ) .aligns ( Array TableAlign ) .rows ( Array ( Array ( Array Inline ) ) ) | Rule ;`
 
 Block-level Markdown element.
 
@@ -41,13 +41,13 @@ Parses inline Markdown spans (bold, italic, code, safe links, [[wikilinks]], and
 Parses a Markdown document string into an array of Block values.
 
 ```ply
-"*мир*" saidSpans  ' => "e:мир"
-"a *b* c" saidSpans  ' => "t:a |e:b|t: c"
-"**жир** и *курсив*" saidSpans  ' => "s:жир|t: и |e:курсив"
+"*мир*" saidSpans  ' => "e(t:мир)"
+"a *b* c" saidSpans  ' => "t:a |e(t:b)|t: c"
+"**жир** и *курсив*" saidSpans  ' => "s(t:жир)|t: и |e(t:курсив)"
 "`код`" saidSpans  ' => "c:код"
 "****" saidSpans  ' => "t:****"
-"[урок](/textbook/1)" saidSpans  ' => "l:урок|/textbook/1"
-"[a](https://example.com)" saidSpans  ' => "l:a|https://example.com"
+"[урок](/textbook/1)" saidSpans  ' => "l:t:урок|/textbook/1"
+"[a](https://example.com)" saidSpans  ' => "l:t:a|https://example.com"
 "[x](javascript:alert(1))" saidSpans  ' => "t:[x](javascript:alert(1))"
 "[a](//evil.com)" saidSpans  ' => "t:[a](//evil.com)"
 "[](/textbook/1)" saidSpans  ' => "t:[](/textbook/1)"
@@ -61,13 +61,13 @@ Parses a Markdown document string into an array of Block values.
 "раз\n\nдва" saidBlocks  ' => "p:t:раз\np:t:два"
 "- один\n- два" saidBlocks  ' => "ul:t:один;t:два"
 "1. один\n2. два" saidBlocks  ' => "ol:t:один;t:два"
-"> a **b**" saidBlocks  ' => "q:t:a |s:b"
+"> a **b**" saidBlocks  ' => "q[p:t:a |s(t:b)]"
 "---" saidBlocks  ' => "hr"
 "```rust\nfn main() {}\n```" saidBlocks  ' => "f(rust):fn main() {}"
 "```\n```" saidBlocks  ' => ""
 "| A | B |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |" saidBlocks  ' => "tbl(t:A;t:B|-,-):t:1;t:2/t:3;t:4"
 "| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |" saidBlocks  ' => "tbl(t:Left;t:Center;t:Right|L,C,R):t:a;t:b;t:c"
-"Name | Val\n--- | ---:\n**x** | `1`" saidBlocks  ' => "tbl(t:Name;t:Val|-,R):s:x;c:1"
+"Name | Val\n--- | ---:\n**x** | `1`" saidBlocks  ' => "tbl(t:Name;t:Val|-,R):s(t:x);c:1"
 "| A | B |\n| --- | --- |" saidBlocks  ' => "tbl(t:A;t:B|-,-):"
 "| Col | Link |\n| --- | --- |\n| a\\|b | [[rust|Rust]] |" saidBlocks  ' => "tbl(t:Col;t:Link|-,-):t:a|b;w:rust|Rust"
 "| A | B |\n| --- | --- |\n| 1 |\n| 2 | 3 | 4 |" saidBlocks  ' => "tbl(t:A;t:B|-,-):t:1;/t:2;t:3"
@@ -83,6 +83,14 @@ Parses a Markdown document string into an array of Block values.
 "{本} {本|} {|ほん} {a|b|c}" saidSpans  ' => "t:{本} {本|} {|ほん} {a|b|c}"
 "{foo {本|ほん}" saidSpans  ' => "t:{foo |r:本|ほん"
 "| Word | Meaning |\n| --- | --- |\n| {本|ほん} | book |" saidBlocks  ' => "tbl(t:Word;t:Meaning|-,-):r:本|ほん;t:book"
+"**{分|わ}ける** и *{上手|じょうず}な {人|ひと}*" saidSpans  ' => "s(r:分|わ|t:ける)|t: и |e(r:上手|じょうず|t:な |r:人|ひと)"
+"[{本|ほん}](/word/hon)" saidSpans  ' => "l:r:本|ほん|/word/hon"
+"*デパート**へ** いきます*" saidSpans  ' => "e(t:デパート|s(t:へ)|t: いきます)"
+"***{本|ほん}***" saidSpans  ' => "s(e(r:本|ほん))"
+"- {今日|きょう}は **{分|わ}ける**\n\n> **注意:** **{入|い}れる**" saidBlocks  ' => "ul:r:今日|きょう|t:は |s(r:分|わ|t:ける)\nq[p:s(t:注意:)|t: |s(r:入|い|t:れる)]"
+"> **Ответы:**\n> 1. **この** — {本|ほん}\n> 2. **あの** — {山|やま}\n>\n> Итог" saidBlocks  ' => "q[p:s(t:Ответы:);ol:s(t:この)|t: — |r:本|ほん;s(t:あの)|t: — |r:山|やま;p:t:Итог]"
+"> - **のる** → `くるまに`\n> - **みる** → {見|み}る" saidBlocks  ' => "q[ul:s(t:のる)|t: → |c:くるまに;s(t:みる)|t: → |r:見|み|t:る]"
+"> > {本|ほん}" saidBlocks  ' => "q[q[p:r:本|ほん]]"
 ```
 
 ---
@@ -132,5 +140,8 @@ Parses and renders Markdown into a <div> using the default plain-text WikiLink r
 [ [ "/w/" swap concat a swap href ] dip text ] "| Topic | Note |\n| --- | --- |\n| [[rust|Rust]] | <safe> |" renderMarkdownWith render  ' => "<div><table><thead><tr><th>Topic</th><th>Note</th></tr></thead><tbody><tr><td><a href=\"/w/rust\">Rust</a></td><td>&lt;safe&gt;</td></tr></tbody></table></div>"
 "{本|ほん}を読む" renderMarkdown render  ' => "<div><p><ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby>を読む</p></div>"
 "| Kanji | Reading |\n| --- | --- |\n| {日本語|にほんご} | {<x>|y} |" renderMarkdown render  ' => "<div><table><thead><tr><th>Kanji</th><th>Reading</th></tr></thead><tbody><tr><td><ruby>日本語<rp>(</rp><rt>にほんご</rt><rp>)</rp></ruby></td><td><ruby>&lt;x&gt;<rp>(</rp><rt>y</rt><rp>)</rp></ruby></td></tr></tbody></table></div>"
+"**{分|わ}ける** *{上手|じょうず}* [{本|ほん}](/w/hon)" renderMarkdown render  ' => "<div><p><strong><ruby>分<rp>(</rp><rt>わ</rt><rp>)</rp></ruby>ける</strong> <em><ruby>上手<rp>(</rp><rt>じょうず</rt><rp>)</rp></ruby></em> <a href=\"/w/hon\"><ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby></a></p></div>"
+"> **Ответы:**\n> 1. **この** — {本|ほん}\n> 2. **あの** — {山|やま}" renderMarkdown render  ' => "<div><blockquote><p><strong>Ответы:</strong></p><ol><li><strong>この</strong> — <ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby></li><li><strong>あの</strong> — <ruby>山<rp>(</rp><rt>やま</rt><rp>)</rp></ruby></li></ol></blockquote></div>"
+"*デパート**へ** いきます*" renderMarkdown render  ' => "<div><p><em>デパート<strong>へ</strong> いきます</em></p></div>"
 ```
 
