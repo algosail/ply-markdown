@@ -1,0 +1,822 @@
+'' Full GitHub Flavored Markdown inline parser + [[wikilink]] + {base|reading} furigana.
+
+.use "@plylang/prelude"
+  equal notEqual lt gt and or not add sub inc dec concat append map isEmpty
+;
+.use "@plylang/maybe" Maybe Just Nothing isNothing maybe fromMaybe whenMaybe ;
+.use "@plylang/map" Map emptyMap lookup ;
+.use "@plylang/strings"
+  length slice skip trim startsWith endsWith contains indexOf charAt replaceAll
+;
+.use "@plylang/recursion" while ;
+.use "Ast"
+  Inline Plain Italic Strong Strike Code Link Image WikiLink Ruby FootnoteRef LineBreak
+  LinkDef safeHref normalizeLabel
+;
+
+.data Scan
+  .defs (Map Str LinkDef)
+  .source Str
+  .at Num
+  .text Str
+  .spans (Array Inline)
+;
+
+.data Attempt .scan Scan .mark Str .build ((Map Str LinkDef) Str -- Inline) ;
+
+.data PosAt .source Str .pos Num ;
+
+.data CharSeek
+  .source Str
+  .start Num
+  .mark Str
+  .pos Num
+  .found (Maybe Num)
+  .done Bool
+;
+
+.data CodeSeek
+  .source Str
+  .need Num
+  .pos Num
+  .found (Maybe Num)
+  .done Bool
+;
+
+.data BracketSeek
+  .source Str
+  .pos Num
+  .depth Num
+  .found (Maybe Num)
+  .done Bool
+;
+
+.data DestParse
+  .source Str
+  .pos Num
+  .depth Num
+  .done Bool
+;
+
+.data DestTitle
+  .href Str
+  .title (Maybe Str)
+  .end Num
+;
+
+.data UrlScan .source Str .pos Num ;
+
+.def openScan ( ( Map Str LinkDef ) Str -- Scan ) 0 "" <> Scan ;
+
+.def reading ( Scan -- Bool ) [ at>> ] [ source>> length ] bi lt ;
+
+.def foundAt ( Str Str Num -- ( Maybe Num ) )
+  rot over skip rot indexOf
+  [ Just -> Just>> add Just,
+    Nothing -> drop2 Nothing ] call
+;
+
+.def fromHere ( Scan Str Num -- ( Maybe Num ) ) [ source>> ] dip2 foundAt ;
+
+.def charIsAt ( Str Num Str -- Bool )
+  [ charAt ] dip swap
+  [ Just -> Just>> equal,
+    Nothing -> drop2 false ] call
+;
+
+.def isChar ( Scan Num Str -- Bool ) [ source>> ] dip2 charIsAt ;
+
+.def opens ( Scan Str -- Bool )
+  [ [ source>> ] [ at>> ] bi skip ] dip
+  startsWith
+;
+
+.def scanSlice ( Scan Num Num -- Str ) [ source>> ] dip2 slice ;
+
+.def flush ( Scan -- Scan )
+  dup text>> "" equal
+  [ ]
+  [ dup text>> Plain over spans>> swap append >>spans "" >>text ]
+  if
+;
+
+.def keepSpan ( Scan Inline Num -- Scan )
+  unrot swap flush
+  dup spans>> rot append >>spans
+  swap >>at
+;
+
+.def appendText ( Scan Str -- Scan )
+  over text>> swap concat >>text
+;
+
+.def appendChar ( Scan -- Scan )
+  dup [ source>> ] [ at>> ] bi charAt
+  [ Just -> Just>> appendText,
+    Nothing -> drop ] call
+  dup at>> inc >>at
+;
+
+.def isAsciiPunct ( Str -- Bool )
+  "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~" swap contains
+;
+
+.def isWordChar ( Str -- Bool )
+  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" swap contains
+;
+
+.def isWordAt ( Str Num -- Bool )
+  dup 0 lt
+  [ drop2 false ]
+  [ charAt [ isWordChar ] false maybe ]
+  if
+;
+
+.def isSpaceChar ( Str -- Bool ) [ " " equal ] [ "\t" equal ] bi or ;
+
+.def skipLineSpaces ( Str Num -- Num )
+  PosAt
+  [ [ source>> ] [ pos>> ] bi charAt [ isSpaceChar ] false maybe ]
+  [ dup pos>> inc >>pos ]
+  while
+  pos>>
+;
+
+.def stripTrailingSpaces ( Str -- Str )
+  [ " " endsWith ]
+  [ 0 over length dec slice ]
+  while
+;
+
+' --------------------------------------------------------------------------------------------------
+' Backslash escapes and line breaks
+.def tryEscape ( Scan -- ( Maybe Scan ) )
+  dup dup at>> "\\" isChar
+  [ dup [ source>> ] [ at>> inc ] bi charAt
+    [ Just -> Just>>
+        dup "\n" equal
+        [ drop
+          dup text>> stripTrailingSpaces >>text
+          dup [ source>> ] [ at>> 2 add ] bi skipLineSpaces
+          LineBreak swap keepSpan Just ]
+        [ dup isAsciiPunct
+          [ appendText dup at>> 2 add >>at Just ]
+          [ drop2 Nothing ]
+          if ]
+        if,
+      Nothing -> drop2 Nothing ] call ]
+  [ drop Nothing ]
+  if
+;
+
+.def tryNewline ( Scan -- ( Maybe Scan ) )
+  dup dup at>> "\n" isChar
+  [ dup text>> "  " endsWith
+    [ dup text>> stripTrailingSpaces >>text
+      dup [ source>> ] [ at>> inc ] bi skipLineSpaces
+      LineBreak swap keepSpan Just ]
+    [ dup text>> stripTrailingSpaces " " concat >>text
+      dup [ source>> ] [ at>> inc ] bi skipLineSpaces >>at Just ]
+    if ]
+  [ drop Nothing ]
+  if
+;
+
+' --------------------------------------------------------------------------------------------------
+' Multi-backtick code spans (CommonMark)
+.data RunCount .source Str .mark Str .pos Num .count Num ;
+
+.def measureRun ( Str Num Str -- Num )
+  swap 0 RunCount
+  [ [ source>> ] [ pos>> ] [ mark>> ] tri charIsAt ]
+  [ dup pos>> inc >>pos dup count>> inc >>count ]
+  while
+  count>>
+;
+
+.def codeSeekStep ( CodeSeek -- CodeSeek )
+  dup [ source>> ] [ pos>> ] bi "`" swap foundAt
+  [ Nothing -> drop true >>done,
+    Just -> Just>>
+      over source>> over "`" measureRun
+      pick need>> equal
+      [ Just >>found true >>done ]
+      [ over source>> over "`" measureRun add >>pos ]
+      if ] call
+;
+
+.def findCodeClose ( Str Num Num -- ( Maybe Num ) )
+  ' source startPos needCount
+  swap Nothing false CodeSeek
+  [ done>> not ] [ codeSeekStep ] while
+  found>>
+;
+
+.def normalizeCodeSpan ( Str -- Str )
+  "\n" " " replaceAll
+  dup length 2 lt not
+  [ dup " " startsWith over " " endsWith and
+    [ dup trim "" notEqual
+      [ 1 over length dec slice ]
+      [ ]
+      if ]
+    [ ]
+    if ]
+  [ ]
+  if
+;
+
+.data CodeOpen .scan Scan .len Num ;
+
+.def finishCodeSpan ( CodeOpen Num -- Scan )
+  over [ scan>> source>> ] [ [ scan>> at>> ] [ len>> ] bi add ] bi
+  pick slice normalizeCodeSpan Code
+  [ [ [ scan>> ] [ len>> ] bi ] dip add ] dip
+  swap keepSpan
+;
+
+.def emitLiteralTicks ( CodeOpen -- Scan )
+  dup [ scan>> source>> ] [ scan>> at>> ] [ [ scan>> at>> ] [ len>> ] bi add ] tri slice
+  over scan>> swap appendText
+  swap [ scan>> at>> ] [ len>> ] bi add >>at
+;
+
+.def tryCode ( Scan -- ( Maybe Scan ) )
+  dup dup at>> "`" isChar
+  [ dup [ source>> ] [ at>> ] bi "`" measureRun CodeOpen
+    dup [ scan>> source>> ] [ [ scan>> at>> ] [ len>> ] bi add ] [ len>> ] tri
+    findCodeClose
+    [ Just -> Just>> finishCodeSpan Just,
+      Nothing -> drop emitLiteralTicks Just ] call ]
+  [ drop Nothing ]
+  if
+;
+
+' --------------------------------------------------------------------------------------------------
+' [[wikilink]] and {base|reading} furigana
+.def wikiFromInner ( Str -- ( Maybe Inline ) )
+  trim
+  dup "" equal
+  [ drop Nothing ]
+  [ dup "|" indexOf
+    [ Just -> Just>>
+        dup2 [ 0 ] dip slice trim
+        [ inc skip trim ] dip
+        dup "" equal
+        [ drop2 Nothing ]
+        [ swap dup "" equal [ drop dup ] [ ] if WikiLink Just ]
+        if,
+      Nothing -> drop dup WikiLink Just ] call ]
+  if
+;
+
+.def emitWiki ( Scan Num -- ( Maybe Scan ) )
+  dup2 [ dup at>> 2 add ] dip scanSlice wikiFromInner
+  [ Just -> Just>> swap 2 add keepSpan Just,
+    Nothing -> drop drop2 Nothing ] call
+;
+
+.def tryWiki ( Scan -- ( Maybe Scan ) )
+  dup "[[" opens
+  [ dup "]]" over at>> 2 add fromHere
+    [ Just -> Just>> emitWiki,
+      Nothing -> drop2 Nothing ] call ]
+  [ drop Nothing ]
+  if
+;
+
+'' Parses inner text of `{base|reading}` furigana (reused by Table cell splitter).
+..def rubyFromInner ( Str -- ( Maybe Inline ) )
+  dup "{" contains
+  [ drop Nothing ]
+  [ dup "|" indexOf
+    [ Just -> Just>>
+        dup2 [ 0 ] dip slice trim
+        [ inc skip trim ] dip
+        swap
+        dup "|" contains
+        [ drop2 Nothing ]
+        [ over "" equal over "" equal or
+          [ drop2 Nothing ]
+          [ Ruby Just ]
+          if ]
+        if,
+      Nothing -> drop2 Nothing ] call ]
+  if
+;
+
+.def emitRuby ( Scan Num -- ( Maybe Scan ) )
+  dup2 [ dup at>> inc ] dip scanSlice rubyFromInner
+  [ Just -> Just>> swap inc keepSpan Just,
+    Nothing -> drop drop2 Nothing ] call
+;
+
+.def tryRuby ( Scan -- ( Maybe Scan ) )
+  dup "{" opens
+  [ dup "}" over at>> inc fromHere
+    [ Just -> Just>> emitRuby,
+      Nothing -> drop2 Nothing ] call ]
+  [ drop Nothing ]
+  if
+;
+
+' --------------------------------------------------------------------------------------------------
+' Footnote references [^label]
+.def validFootnoteLabel ( Str -- Bool )
+  dup "" notEqual
+  [ dup " " contains not
+    [ dup "\t" contains not
+      [ dup "\n" contains not
+        [ dup "[" contains not [ "]" contains not ] dip and ]
+        [ drop false ]
+        if ]
+      [ drop false ]
+      if ]
+    [ drop false ]
+    if ]
+  [ drop false ]
+  if
+;
+
+.def tryFootnoteRef ( Scan -- ( Maybe Scan ) )
+  dup "[^" opens
+  [ dup "]" over at>> 2 add fromHere
+    [ Just -> Just>>
+        dup2 inc "(" isChar [ dup2 inc "[" isChar ] dip or
+        [ drop2 Nothing ]
+        [ dup2 [ dup at>> 2 add ] dip scanSlice
+          dup validFootnoteLabel
+          [ FootnoteRef swap inc keepSpan Just ]
+          [ drop drop2 Nothing ]
+          if ]
+        if,
+      Nothing -> drop2 Nothing ] call ]
+  [ drop Nothing ]
+  if
+;
+
+' --------------------------------------------------------------------------------------------------
+' Brackets, link destinations/titles, links, images, and autolinks
+.def bracketStep ( BracketSeek -- BracketSeek )
+  dup [ pos>> ] [ source>> length ] bi lt not
+  [ true >>done ]
+  [ dup [ source>> ] [ pos>> ] bi "\\" charIsAt
+    [ dup pos>> 2 add >>pos ]
+    [ dup [ source>> ] [ pos>> ] bi "`" charIsAt
+      [ dup [ source>> ] [ pos>> ] bi "`" measureRun
+        over [ source>> ] [ pos>> ] bi pick add pick findCodeClose
+        [ Just -> Just>> add >>pos,
+          Nothing -> drop over pos>> add >>pos ] call ]
+      [ dup [ source>> ] [ pos>> ] bi "[" charIsAt
+        [ dup depth>> inc >>depth dup pos>> inc >>pos ]
+        [ dup [ source>> ] [ pos>> ] bi "]" charIsAt
+          [ dup depth>> 0 equal
+            [ dup pos>> Just >>found true >>done ]
+            [ dup depth>> dec >>depth dup pos>> inc >>pos ]
+            if ]
+          [ dup pos>> inc >>pos ]
+          if ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+.def findMatchingBracket ( Str Num -- ( Maybe Num ) )
+  0 Nothing false BracketSeek
+  [ done>> not ] [ bracketStep ] while
+  found>>
+;
+
+.def destStep ( DestParse -- DestParse )
+  dup [ pos>> ] [ source>> length ] bi lt not
+  [ true >>done ]
+  [ dup [ source>> ] [ pos>> ] bi "\\" charIsAt
+    [ dup pos>> 2 add >>pos ]
+    [ dup [ source>> ] [ pos>> ] bi charAt
+      [ Nothing -> drop true >>done,
+        Just -> Just>>
+          dup [ " " equal ] [ "\t" equal ] [ "\n" equal ] tri or or
+          [ drop true >>done ]
+          [ dup "(" equal
+            [ drop dup depth>> inc >>depth dup pos>> inc >>pos ]
+            [ ")" equal
+              [ dup depth>> 0 equal
+                [ true >>done ]
+                [ dup depth>> dec >>depth dup pos>> inc >>pos ]
+                if ]
+              [ dup pos>> inc >>pos ]
+              if ]
+            if ]
+          if ] call ]
+    if ]
+  if
+;
+
+.def scanDestEnd ( Str Num -- Num )
+  0 false DestParse
+  [ done>> not ] [ destStep ] while
+  pos>>
+;
+
+.data TitleScan .source Str .start Num .pos Num .quote Str .done Bool .closed Bool ;
+
+.def titleStep ( TitleScan -- TitleScan )
+  dup [ pos>> ] [ source>> length ] bi lt not
+  [ true >>done ]
+  [ dup [ source>> ] [ pos>> ] bi "\\" charIsAt
+    [ dup pos>> 2 add >>pos ]
+    [ dup [ source>> ] [ pos>> ] [ quote>> ] tri charIsAt
+      [ true >>closed true >>done ]
+      [ dup pos>> inc >>pos ]
+      if ]
+    if ]
+  if
+;
+
+.data TitleResult .title Str .afterClose Num ;
+
+.def readQuotedTitle ( Str Num Str -- ( Maybe TitleResult ) )
+  [ inc dup ] dip false false TitleScan
+  [ done>> not ] [ titleStep ] while
+  dup closed>>
+  [ [ [ source>> ] [ start>> ] [ pos>> ] tri slice ] [ pos>> inc ] bi TitleResult Just ]
+  [ drop Nothing ]
+  if
+;
+
+.data RawDest .url Str .after Num ;
+
+.def readRawDest ( Str Num -- ( Maybe RawDest ) )
+  dup2 "<" charIsAt
+  [ inc dup2 ">" swap foundAt
+    [ Nothing -> drop drop2 Nothing,
+      Just -> Just>>
+        dup2 [ pick ] dip2 slice
+        swap inc RawDest Just [ drop2 ] dip ] call ]
+  [ dup2 scanDestEnd
+    dup2 [ pick ] dip2 slice
+    swap RawDest Just [ drop2 ] dip ]
+  if
+;
+
+.def finishDestWithTitle ( Str Str Num -- ( Maybe DestTitle ) )
+  ' source url pos
+  dup2 ")" charIsAt
+  [ nip inc
+    over safeHref
+    [ Nothing swap DestTitle Just ]
+    [ drop2 Nothing ]
+    if ]
+  [ dup2 "\"" charIsAt
+    [ dup2 "\"" readQuotedTitle ]
+    [ dup2 "'" charIsAt
+      [ dup2 "'" readQuotedTitle ]
+      [ Nothing ]
+      if ]
+    if
+    [ Nothing -> drop drop drop2 Nothing,
+      Just -> Just>>
+        [ drop ] dip
+        dup afterClose>>
+        pick swap skipLineSpaces
+        pick over ")" charIsAt
+        [ [ nip ] dip inc
+          [ title>> Just ] dip
+          pick safeHref
+          [ DestTitle Just ]
+          [ drop drop2 Nothing ]
+          if ]
+        [ drop drop drop2 Nothing ]
+        if ] call ]
+  if
+;
+
+.def parseInlineDest ( Str Num -- ( Maybe DestTitle ) )
+  over swap skipLineSpaces
+  dup2 readRawDest
+  [ Nothing -> drop drop2 Nothing,
+    Just -> Just>>
+      [ drop ] dip
+      [ url>> ] [ after>> ] bi
+      pick swap skipLineSpaces
+      rot swap
+      finishDestWithTitle ] call
+;
+
+.data RefMatch .def_ LinkDef .next Num ;
+
+.def lookupRef ( Scan Str -- ( Maybe LinkDef ) )
+  normalizeLabel
+  dup "" equal
+  [ drop2 Nothing ]
+  [ [ defs>> ] dip lookup ]
+  if
+;
+
+.data LinkHead .scan Scan .isImage Bool .closePos Num .label Str ;
+
+.def matchRefLink ( LinkHead -- ( Maybe RefMatch ) )
+  dup [ scan>> ] [ closePos>> inc ] bi "[" isChar
+  [ dup [ scan>> source>> ] [ closePos>> 2 add ] bi findMatchingBracket
+    [ Nothing -> drop2 Nothing,
+      Just -> Just>>
+        dup2 [ [ scan>> source>> ] [ closePos>> 2 add ] bi ] dip slice
+        dup "" equal [ drop over label>> ] [ ] if
+        pick scan>> swap lookupRef
+        [ Just -> Just>> swap inc RefMatch Just nip,
+          Nothing -> drop drop2 Nothing ] call ] call ]
+  [ dup [ scan>> ] [ label>> ] bi lookupRef
+    [ Just -> Just>> swap closePos>> inc RefMatch Just,
+      Nothing -> drop2 Nothing ] call ]
+  if
+;
+
+.def applyLinkTarget ( LinkHead Str ( Maybe Str ) Num -- Scan )
+  [ pick isImage>>
+    [ [ [ scan>> ] [ label>> ] bi ] dip2 Image ]
+    [ [ [ scan>> ] [ [ scan>> defs>> ] [ label>> ] bi parseInlineWith ] bi ] dip2 Link ]
+    if ] dip
+  keepSpan
+;
+
+.def finishLinkHead ( LinkHead -- ( Maybe Scan ) )
+  dup [ scan>> ] [ closePos>> inc ] bi "(" isChar
+  [ dup [ scan>> source>> ] [ closePos>> 2 add ] bi parseInlineDest
+    [ Just -> Just>>
+        [ href>> ] [ title>> ] [ end>> ] tri
+        applyLinkTarget Just,
+      Nothing -> drop2 Nothing ] call ]
+  [ dup matchRefLink
+    [ Just -> Just>>
+        [ def_>> href>> ] [ def_>> title>> ] [ next>> ] tri
+        applyLinkTarget Just,
+      Nothing -> drop2 Nothing ] call ]
+  if
+;
+
+.data LinkStart .scan Scan .isImage Bool .labelStart Num ;
+
+.def buildLinkHead ( LinkStart Num -- LinkHead )
+  { dup2 [ [ scan>> source>> ] [ labelStart>> ] bi ] dip slice .label
+    .closePos
+    dup scan>> .scan
+    isImage>> .isImage } LinkHead
+;
+
+.def tryLinkOrImage ( Scan Bool -- ( Maybe Scan ) )
+  over at>> over [ 2 add ] [ inc ] if LinkStart
+  dup [ scan>> source>> ] [ labelStart>> ] bi findMatchingBracket
+  [ Nothing -> drop2 Nothing,
+    Just -> Just>> buildLinkHead finishLinkHead ] call
+;
+
+.def tryImage ( Scan -- ( Maybe Scan ) )
+  dup "![" opens
+  [ true tryLinkOrImage ]
+  [ drop Nothing ]
+  if
+;
+
+.def tryLink ( Scan -- ( Maybe Scan ) )
+  dup dup at>> "[" isChar
+  [ false tryLinkOrImage ]
+  [ drop Nothing ]
+  if
+;
+
+' --------------------------------------------------------------------------------------------------
+' Autolinks: <https://...> and bare GFM https://...
+.def tryAngleAutolink ( Scan -- ( Maybe Scan ) )
+  dup "<https://" opens over "<http://" opens or
+  [ dup ">" over at>> inc fromHere
+    [ Just -> Just>>
+        dup2 [ dup at>> inc ] dip scanSlice
+        dup safeHref
+        [ dup Plain <> swap append swap Nothing Link swap inc keepSpan Just ]
+        [ drop drop2 Nothing ]
+        if,
+      Nothing -> drop2 Nothing ] call ]
+  [ drop Nothing ]
+  if
+;
+
+.def urlStopChar ( Str -- Bool ) " \t\n<>\"']" swap contains ;
+
+.def scanBareUrlEnd ( Str Num -- Num )
+  UrlScan
+  [ dup [ pos>> ] [ source>> length ] bi lt
+    [ [ source>> ] [ pos>> ] bi charAt [ urlStopChar not ] false maybe ]
+    [ drop false ]
+    if ]
+  [ dup pos>> inc >>pos ]
+  while
+  pos>>
+;
+
+.def trimTrailingUrlPunct ( Str -- Str )
+  [ dup length 0 gt
+    [ dup length dec charAt
+      [ Just -> Just>> ".,!?;:" swap contains,
+        Nothing -> drop false ] call ]
+    [ drop false ]
+    if ]
+  [ 0 over length dec slice ]
+  while
+  [ dup ")" endsWith
+    [ "(" contains not ]
+    [ drop false ]
+    if ]
+  [ 0 over length dec slice ]
+  while
+;
+
+.def tryBareAutolink ( Scan -- ( Maybe Scan ) )
+  dup "https://" opens over "http://" opens or
+  [ dup [ source>> ] [ at>> dec ] bi isWordAt
+    [ drop Nothing ]
+    [ dup [ source>> ] [ at>> ] bi scanBareUrlEnd
+      dup2 [ dup at>> ] dip scanSlice trimTrailingUrlPunct
+      dup length
+      [ nip ] dip
+      over safeHref
+      [ [ dup Plain <> swap append swap Nothing Link ] dip
+        pick at>> add keepSpan Just ]
+      [ drop drop2 Nothing ]
+      if ]
+    if ]
+  [ drop Nothing ]
+  if
+;
+
+' --------------------------------------------------------------------------------------------------
+' Emphasis, strong, and strikethrough (*, **, _, __, ~~)
+.def liveIndex ( Num ( Maybe Num ) -- ( Maybe Num ) )
+  Nothing -> drop2 Nothing,
+  Just -> Just>> dup2 equal [ drop2 Nothing ] [ nip Just ] if
+;
+
+.def skipSameMark ( Str Num Str -- Num )
+  [ PosAt ] dip
+  [ [ [ source>> ] [ pos>> ] bi ] dip charIsAt ] cons
+  [ dup pos>> inc >>pos ]
+  while
+  pos>>
+;
+
+.def singleMarkStep ( CharSeek -- CharSeek )
+  dup [ source>> ] [ mark>> ] [ pos>> ] tri foundAt
+  [ Nothing -> drop true >>done,
+    Just -> Just>>
+      over [ source>> ] [ mark>> ] bi pick inc swap charIsAt
+      [ over [ source>> ] [ mark>> ] bi rot swap skipSameMark >>pos ]
+      [ dup pick start>> equal
+        [ drop true >>done ]
+        [ over mark>> "_" equal
+          [ over source>> over inc isWordAt ]
+          [ false ]
+          if
+          [ inc >>pos ]
+          [ Just >>found true >>done ]
+          if ]
+        if ]
+      if ] call
+;
+
+.def closeSingleMark ( Scan Str -- ( Maybe Num ) )
+  over [ source>> ] [ at>> inc ] bi
+  rot over Nothing false CharSeek
+  [ done>> not ] [ singleMarkStep ] while
+  found>>
+  nip
+;
+
+.def trailingDoubleMark ( Str Num Str -- Num )
+  [ PosAt ] dip
+  [ [ [ source>> ] [ pos>> 2 add ] bi ] dip charIsAt ] cons
+  [ dup pos>> inc >>pos ]
+  while
+  pos>>
+;
+
+.def closeDoubleStar ( Scan -- ( Maybe Num ) )
+  dup dup at>> 2 add
+  dup [ "**" swap fromHere ] dip swap liveIndex
+  [ Just -> Just>> over source>> swap "*" trailingDoubleMark nip Just,
+    Nothing -> drop2 Nothing ] call
+;
+
+.def closeDoubleUnder ( Scan -- ( Maybe Num ) )
+  dup dup at>> 2 add
+  dup [ "__" swap fromHere ] dip swap liveIndex
+  [ Just -> Just>>
+      over source>> swap "_" trailingDoubleMark
+      over source>> over 2 add isWordAt
+      [ drop2 Nothing ]
+      [ nip Just ]
+      if,
+    Nothing -> drop2 Nothing ] call
+;
+
+.def closeAt ( Scan Str -- ( Maybe Num ) )
+  dup "*" equal
+  [ drop "*" closeSingleMark ]
+  [ dup "**" equal
+    [ drop closeDoubleStar ]
+    [ dup "_" equal
+      [ drop "_" closeSingleMark ]
+      [ dup "__" equal
+        [ drop closeDoubleUnder ]
+        [ over at>> over length add
+          dup [ fromHere ] dip swap liveIndex ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+.def pieceOf ( Attempt Num -- Str )
+  [ dup scan>> [ source>> ] [ at>> ] bi
+    rot mark>> length add ] dip
+  slice
+;
+
+.def nextOf ( Attempt Num -- Num ) swap mark>> length add ;
+
+.def written ( Attempt Num -- Scan )
+  dup2 nextOf
+  [ dup2 pieceOf pick [ scan>> defs>> ] [ build>> ] bi [ swap ] dip call ] dip
+  [ drop scan>> ] dip2
+  keepSpan
+;
+
+.def finishAttempt ( Attempt -- ( Maybe Scan ) )
+  dup [ scan>> ] [ mark>> ] bi closeAt
+  [ Just -> Just>> written Just,
+    Nothing -> drop2 Nothing ] call
+;
+
+.def trySpan ( Scan Str ( ( Map Str LinkDef ) Str -- Inline ) -- ( Maybe Scan ) )
+  Attempt
+  dup [ scan>> ] [ mark>> ] bi opens
+  [ finishAttempt ]
+  [ drop Nothing ]
+  if
+;
+
+.def tryUnderSpan ( Scan Str ( ( Map Str LinkDef ) Str -- Inline ) -- ( Maybe Scan ) )
+  pick [ source>> ] [ at>> dec ] bi isWordAt
+  [ drop drop2 Nothing ]
+  [ trySpan ]
+  if
+;
+
+.def orElse ( Scan ( Maybe Scan ) ( Scan -- Scan ) -- Scan )
+  _ Just _ -> drop nip Just>>,
+  _ Nothing _ -> nip call
+;
+
+.def oneSpan ( Scan -- Scan )
+  dup tryEscape
+  [ dup tryNewline
+    [ dup tryCode
+      [ dup tryWiki
+        [ dup tryRuby
+          [ dup tryFootnoteRef
+            [ dup tryImage
+              [ dup tryLink
+                [ dup tryAngleAutolink
+                  [ dup tryBareAutolink
+                    [ dup "~~" [ parseInlineWith Strike ] trySpan
+                      [ dup "**" [ parseInlineWith Strong ] trySpan
+                        [ dup "*" [ parseInlineWith Italic ] trySpan
+                          [ dup "__" [ parseInlineWith Strong ] tryUnderSpan
+                            [ dup "_" [ parseInlineWith Italic ] tryUnderSpan
+                              [ appendChar ] orElse ]
+                            orElse ]
+                          orElse ]
+                        orElse ]
+                      orElse ]
+                    orElse ]
+                  orElse ]
+                orElse ]
+              orElse ]
+            orElse ]
+          orElse ]
+        orElse ]
+      orElse ]
+    orElse ]
+  orElse
+;
+
+'' Parses inline Markdown spans with a table of reference link definitions.
+..def parseInlineWith ( ( Map Str LinkDef ) Str -- ( Array Inline ) )
+  openScan
+  [ reading ] [ oneSpan ] while
+  flush spans>>
+;
+
+'' Parses inline Markdown spans without reference link definitions.
+..def parseInline ( Str -- ( Array Inline ) )
+  emptyMap swap parseInlineWith
+;

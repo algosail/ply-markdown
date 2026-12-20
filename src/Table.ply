@@ -1,0 +1,309 @@
+'' GitHub Flavored Markdown table parser with code-span, wikilink, and furigana pipe protection.
+
+.use "@plylang/prelude"
+  equal notEqual lt gt and not add sub inc dec mod concat append map traverse size isEmpty
+;
+.use "@plylang/maybe" Maybe Just Nothing isNothing maybe fromMaybe ;
+.use "@plylang/arrays" index slice .arrSlice replicate ;
+.use "@plylang/map" Map ;
+.use "@plylang/strings"
+  length slice skip trim startsWith endsWith contains indexOf charAt replaceAll
+;
+.use "@plylang/recursion" while ;
+.use "Ast" Inline TableAlign ColDefault ColLeft ColCenter ColRight LinkDef Block Table ;
+.use "Inline" parseInlineWith rubyFromInner ;
+
+.data BackCount .text Str .at Num .count Num ;
+
+.data CellScan
+  .source Str
+  .at Num
+  .cell Str
+  .cells (Array Str)
+;
+
+.data TableHead .headers (Array (Array Inline)) .aligns (Array TableAlign) ;
+
+.data TableRun
+  .defs (Map Str LinkDef)
+  .bodyOk (Str -- Bool)
+  .lines (Array Str)
+  .at Num
+  .cols Num
+  .rows (Array (Array (Array Inline)))
+;
+
+..data TableRead .block Block .next Num ;
+
+.data TickRun .source Str .pos Num .count Num ;
+
+.data TickSeek .source Str .need Num .pos Num .found (Maybe Num) .done Bool ;
+
+.def foundAt ( Str Str Num -- ( Maybe Num ) )
+  rot over skip rot indexOf
+  [ Just -> Just>> add Just,
+    Nothing -> drop2 Nothing ] call
+;
+
+.def charIs ( Str Num Str -- Bool )
+  [ charAt ] dip swap
+  [ Just -> Just>> equal,
+    Nothing -> drop2 false ] call
+;
+
+.def measureTicks ( Str Num -- Num )
+  0 TickRun
+  [ [ source>> ] [ pos>> ] bi "`" charIs ]
+  [ dup pos>> inc >>pos dup count>> inc >>count ]
+  while
+  count>>
+;
+
+.def tickSeekStep ( TickSeek -- TickSeek )
+  dup [ source>> ] [ pos>> ] bi "`" swap foundAt
+  [ Nothing -> drop true >>done,
+    Just -> Just>>
+      over source>> over measureTicks
+      pick need>> equal
+      [ Just >>found true >>done ]
+      [ over source>> over measureTicks add >>pos ]
+      if ] call
+;
+
+.def findTicksClose ( Str Num Num -- ( Maybe Num ) )
+  swap Nothing false TickSeek
+  [ done>> not ] [ tickSeekStep ] while
+  found>>
+;
+
+.def prevBack ( BackCount -- Bool )
+  dup at>> 0 lt not
+  [ [ text>> ] [ at>> ] bi charAt [ "\\" equal ] false maybe ]
+  [ drop false ]
+  if
+;
+
+.def stepBack ( BackCount -- BackCount )
+  dup at>> dec >>at
+  dup count>> inc >>count
+;
+
+.def trailingUnescapedPipe ( Str -- Bool )
+  dup "|" endsWith
+  [ dup length 2 sub 0 BackCount
+    [ prevBack ] [ stepBack ] while
+    count>> 2 mod 0 equal ]
+  [ drop false ]
+  if
+;
+
+.def stripOuterPipes ( Str -- Str )
+  trim
+  dup "|" startsWith [ 1 skip ] [ ] if
+  dup trailingUnescapedPipe [ 0 over length dec slice ] [ ] if
+;
+
+.def cellReading ( CellScan -- Bool ) [ at>> ] [ source>> length ] bi lt ;
+
+.def cellOpens ( CellScan Str -- Bool ) [ [ source>> ] [ at>> ] bi skip ] dip startsWith ;
+
+.def cellChar ( CellScan -- CellScan )
+  dup [ source>> ] [ at>> ] bi charAt
+  [ Just -> Just>> over cell>> swap concat >>cell,
+    Nothing -> drop ] call
+  dup at>> inc >>at
+;
+
+.def cellTakeTo ( CellScan Num -- CellScan )
+  dup
+  [ over [ source>> ] [ at>> ] bi rot slice
+    over cell>> swap concat >>cell ] dip
+  >>at
+;
+
+.def cellCodeEnd ( CellScan -- ( Maybe Num ) )
+  dup [ source>> ] [ at>> ] bi measureTicks
+  over [ source>> ] [ at>> ] bi pick add
+  pick findTicksClose
+  [ Just -> Just>> add nip Just,
+    Nothing -> drop drop2 Nothing ] call
+;
+
+.def cellWikiClose ( CellScan -- ( Maybe Num ) )
+  [ source>> ] [ at>> 2 add ] bi "]]" swap foundAt
+;
+
+.def cellRubyClose ( CellScan -- ( Maybe Num ) )
+  dup [ source>> ] [ at>> inc ] bi "}" swap foundAt
+  [ Just -> Just>>
+      dup2 [ [ source>> ] [ at>> inc ] bi ] dip slice rubyFromInner isNothing
+      [ drop2 Nothing ]
+      [ nip Just ]
+      if,
+    Nothing -> drop2 Nothing ] call
+;
+
+.def cellFlush ( CellScan -- CellScan )
+  dup cell>> trim over cells>> swap append >>cells
+  "" >>cell
+;
+
+.def cellStep ( CellScan -- CellScan )
+  dup "\\|" cellOpens
+  [ dup cell>> "|" concat >>cell
+    dup at>> 2 add >>at ]
+  [ dup "`" cellOpens
+    [ dup cellCodeEnd
+      [ Just -> Just>> cellTakeTo,
+        Nothing -> drop cellChar ] call ]
+    [ dup "[[" cellOpens
+      [ dup cellWikiClose
+        [ Just -> Just>> 2 add cellTakeTo,
+          Nothing -> drop cellChar ] call ]
+      [ dup "{" cellOpens
+        [ dup cellRubyClose
+          [ Just -> Just>> inc cellTakeTo,
+            Nothing -> drop cellChar ] call ]
+        [ dup "|" cellOpens
+          [ cellFlush dup at>> inc >>at ]
+          [ cellChar ]
+          if ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+.def splitTableRow ( Str -- ( Array Str ) )
+  stripOuterPipes 0 "" <> CellScan
+  [ cellReading ] [ cellStep ] while
+  cellFlush cells>>
+;
+
+.def alignFrom ( Bool Bool -- TableAlign )
+  true true -> drop2 ColCenter,
+  true false -> drop2 ColLeft,
+  false true -> drop2 ColRight,
+  false false -> drop2 ColDefault
+;
+
+.def onlyDashes ( Str -- Bool )
+  dup length 0 gt
+  [ "-" "" replaceAll "" equal ]
+  [ drop false ]
+  if
+;
+
+.def parseDelimiterCell ( Str -- ( Maybe TableAlign ) )
+  trim
+  dup ":" startsWith
+  dup [ [ 1 skip ] dip ] [ ] if
+  over ":" endsWith
+  dup [ [ 0 over length dec slice ] dip2 ] [ ] if
+  rot onlyDashes
+  [ alignFrom Just ]
+  [ drop2 Nothing ]
+  if
+;
+
+.def parseDelimiterRow ( Str -- ( Maybe ( Array TableAlign ) ) )
+  dup "|" contains
+  [ splitTableRow
+    dup isEmpty
+    [ drop Nothing ]
+    [ [ parseDelimiterCell ] traverse ]
+    if ]
+  [ drop Nothing ]
+  if
+;
+
+.def lineOf ( ( Array Str ) Num -- Str ) index "" fromMaybe ;
+
+.data TableCtx
+  .defs (Map Str LinkDef)
+  .bodyOk (Str -- Bool)
+  .lines (Array Str)
+  .at Num
+;
+
+.def tableHeadAt ( ( Map Str LinkDef ) ( Array Str ) Num -- ( Maybe TableHead ) )
+  dup inc pick size lt
+  [ dup2 lineOf
+    dup "|" contains
+    [ splitTableRow
+      [ inc lineOf parseDelimiterRow ] dip
+      swap
+      [ Just -> Just>>
+          over size over size equal
+          [ [ swap [ swap parseInlineWith ] cons map ] dip
+            TableHead Just ]
+          [ drop2 drop Nothing ]
+          if,
+        Nothing -> drop2 drop Nothing ] call ]
+    [ drop drop2 drop Nothing ]
+    if ]
+  [ drop2 drop Nothing ]
+  if
+;
+
+'' Returns true when lines[at] + lines[at+1] form a valid GFM table header + delimiter row.
+..def isTableStart ( ( Map Str LinkDef ) ( Array Str ) Num -- Bool )
+  tableHeadAt isNothing not
+;
+
+.def padRow ( ( Array ( Array Inline ) ) Num -- ( Array ( Array Inline ) ) )
+  over size sub <> replicate concat
+;
+
+.def normalizeRow ( ( Array ( Array Inline ) ) Num -- ( Array ( Array Inline ) ) )
+  over size over gt
+  [ 0 swap arrSlice ]
+  [ over size over lt
+    [ padRow ]
+    [ drop ]
+    if ]
+  if
+;
+
+.def tableMore ( TableRun -- Bool )
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ dup [ lines>> ] [ at>> ] bi lineOf
+    dup trim "" notEqual
+    [ dup "|" contains
+      [ swap bodyOk>> call ]
+      [ drop2 false ]
+      if ]
+    [ drop2 false ]
+    if ]
+  [ drop false ]
+  if
+;
+
+.def tableStep ( TableRun -- TableRun )
+  dup [ lines>> ] [ at>> ] bi lineOf splitTableRow
+  over defs>> [ swap parseInlineWith ] cons map
+  over cols>> normalizeRow
+  over rows>> swap append >>rows
+  dup at>> inc >>at
+;
+
+.def buildTableRun ( TableCtx TableHead -- TableRun )
+  { headers>> size .cols
+    dup defs>> .defs
+    dup bodyOk>> .bodyOk
+    dup lines>> .lines
+    at>> 2 add .at
+    <> .rows } TableRun
+;
+
+'' Parses a GFM table starting at lines[at] using the given link definitions and body-line guard.
+..def tableFrom ( ( Map Str LinkDef ) ( Str -- Bool ) ( Array Str ) Num -- ( Maybe TableRead ) )
+  TableCtx
+  dup [ defs>> ] [ lines>> ] [ at>> ] tri tableHeadAt
+  [ Just -> Just>>
+      dup [ buildTableRun [ tableMore ] [ tableStep ] while ] dip
+      [ headers>> ] [ aligns>> ] bi
+      rot [ rows>> ] [ at>> ] bi
+      [ Table ] dip TableRead Just,
+    Nothing -> drop2 Nothing ] call
+;

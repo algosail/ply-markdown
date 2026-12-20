@@ -1,0 +1,115 @@
+'' Core AST types, label normalization, and URL safety validation for GFM + [[wikilink]] + {kanji|kana}.
+
+.use "@plylang/prelude" equal gt and or not filter ;
+.use "@plylang/maybe" Maybe ;
+.use "@plylang/strings" length startsWith contains trim toLower split joinWith isEmpty replaceAll ;
+
+'' Inline span inside a Markdown block.
+..data Inline
+  | Plain Str
+  | Italic (Array Inline)
+  | Strong (Array Inline)
+  | Strike (Array Inline)
+  | Code Str
+  | Link .spans (Array Inline) .href Str .title (Maybe Str)
+  | Image .alt Str .src Str .title (Maybe Str)
+  | WikiLink .target Str .label Str
+  | Ruby .base Str .reading Str
+  | FootnoteRef Str
+  | LineBreak
+;
+
+'' Column alignment for a Markdown table.
+..data TableAlign
+  | ColDefault
+  | ColLeft
+  | ColCenter
+  | ColRight
+;
+
+'' List kind: unordered bullet list or ordered list with starting number.
+..data ListKind
+  | BulletList
+  | OrderedList Num
+;
+
+'' Single item inside a list block.
+'' checked is Just true/false for GFM task list items (- [x] / - [ ]), Nothing for regular items.
+..data ListItem
+  .checked (Maybe Bool)
+  .blocks (Array Block)
+;
+
+'' GitHub Alert callout kind.
+..data AlertKind
+  | AlertNote
+  | AlertTip
+  | AlertImportant
+  | AlertWarning
+  | AlertCaution
+;
+
+'' Footnote definition collected from [^label]: ... blocks.
+..data FootnoteDef
+  .label Str
+  .blocks (Array Block)
+;
+
+'' Link reference definition collected from [label]: url "optional title".
+..data LinkDef
+  .href Str
+  .title (Maybe Str)
+;
+
+'' Block-level Markdown element.
+..data Block
+  | Heading .level Num .spans (Array Inline)
+  | Paragraph (Array Inline)
+  | ListBlock .kind ListKind .tight Bool .items (Array ListItem)
+  | Quote (Array Block)
+  | Alert .kind AlertKind .blocks (Array Block)
+  | Fence .lang (Maybe Str) .code Str
+  | Table
+      .headers (Array (Array Inline))
+      .aligns (Array TableAlign)
+      .rows (Array (Array (Array Inline)))
+  | Footnotes (Array FootnoteDef)
+  | Rule
+;
+
+.def unsafeChars ( Str -- Bool )
+  dup "\\" contains
+  [ drop true ]
+  [ dup " " contains
+    [ drop true ]
+    [ dup "\t" contains
+      [ drop true ]
+      [ dup "\n" contains
+        [ drop true ]
+        [ "\r" contains ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+.def rooted ( Str -- Bool ) [ "//" startsWith not ] [ "/" startsWith ] bi and ;
+
+.def web ( Str -- Bool ) [ "https://" startsWith ] [ "http://" startsWith ] bi or ;
+
+.def anchor ( Str -- Bool ) [ "#" startsWith ] [ length 1 gt ] bi and ;
+
+'' Returns true for http://, https://, single-slash rooted URLs, and #anchors without whitespace or backslashes.
+..def safeHref ( Str -- Bool )
+  [ unsafeChars not ]
+  [ [ rooted ] [ web ] [ anchor ] tri or or ]
+  bi and
+;
+
+'' Normalizes a Markdown reference link label (trim, collapse whitespace, lowercase).
+..def normalizeLabel ( Str -- Str )
+  "\t" " " replaceAll
+  "\n" " " replaceAll
+  trim toLower
+  " " split [ isEmpty not ] filter " " joinWith
+;

@@ -1,963 +1,71 @@
-'' Safe Markdown and [[wikilink]] AST parser.
+'' Safe GitHub Flavored Markdown, [[wikilink]], and {kanji|kana} furigana AST parser.
 '' Produces pure Inline and Block values with URL safety checks and zero DOM dependencies.
 
-.use "@plylang/prelude"
-  equal notEqual lt gt between and or not add sub inc mod concat append map traverse size isEmpty
-  show
-;
-.use "@plylang/maybe" Maybe Just Nothing isNothing maybe fromMaybe whenMaybe ;
-.use "@plylang/arrays" index slice .arrSlice replicate ;
-.use "@plylang/strings"
-  length lines slice skip trim startsWith endsWith stripPrefix contains indexOf charAt joinWith
-  replaceAll
-;
-.use "@plylang/recursion" while ;
-
-'' Inline span inside a Markdown block.
-..data Inline
-  | Plain Str
-  | Italic (Array Inline)
-  | Strong (Array Inline)
-  | Code Str
-  | Link .spans (Array Inline) .href Str
-  | WikiLink .target Str .label Str
-  | Ruby .base Str .reading Str
-;
-
-'' Column alignment for a Markdown table.
-..data TableAlign
-  | ColDefault
-  | ColLeft
-  | ColCenter
-  | ColRight
-;
-
-'' Block-level Markdown element.
-..data Block
-  | Heading .level Num .spans (Array Inline)
-  | Paragraph (Array Inline)
-  | ListBlock .ordered Bool .rows (Array (Array Inline))
-  | Quote (Array Block)
-  | Fence .lang Str .code Str
-  | Table
-      .headers (Array (Array Inline))
-      .aligns (Array TableAlign)
-      .rows (Array (Array (Array Inline)))
-  | Rule
-;
-
-.data Scan
-  .source Str
-  .at Num
-  .text Str
-  .spans (Array Inline)
-;
-
-.data Attempt .scan Scan .mark Str .build (Str -- Inline) ;
-
-.data Hats .line Str .n Num ;
-
-.data Item | Unordered Str | Ordered Str | Bare ;
-
-.data Cursor .line Str .at Num ;
-
-.data Read .block Block .next Num ;
-
-.data Doc .lines (Array Str) .at Num .blocks (Array Block) ;
-
-.data Run .lines (Array Str) .at Num ;
-
-.data CodeRun
-  .lines (Array Str)
-  .lang Str
-  .from Num
-  .at Num
-;
-
-.data QuoteRun .lines (Array Str) .at Num .parts (Array Str) ;
-
-.data Roll
-  .lines (Array Str)
-  .at Num
-  .ordered Bool
-  .rows (Array (Array Inline))
-;
-
-.data BackCount .text Str .at Num .count Num ;
-
-.data CellScan
-  .source Str
-  .at Num
-  .cell Str
-  .cells (Array Str)
-;
-
-.data TableHead .headers (Array (Array Inline)) .aligns (Array TableAlign) ;
-
-.data TableRun
-  .lines (Array Str)
-  .at Num
-  .cols Num
-  .rows (Array (Array (Array Inline)))
-;
-
-.data LinkCut .scan Scan .close Num .end Num ;
-
-.data Ready
-  .scan Scan
-  .spans (Array Inline)
-  .href Str
-  .next Num
-;
-
-.data StarSeek
-  .scan Scan
-  .pos Num
-  .found (Maybe Num)
-  .done Bool
-;
-
-.data StarAt .scan Scan .pos Num ;
-
-.def openScan ( Str -- Scan ) 0 "" <> Scan ;
-
-.def reading ( Scan -- Bool ) [ at>> ] [ source>> length ] bi lt ;
-
-.def foundAt ( Str Str Num -- ( Maybe Num ) )
-  rot over skip rot indexOf
-  [ Just -> Just>> add Just,
-    Nothing -> drop2 Nothing ] call
-;
-
-.def fromHere ( Scan Str Num -- ( Maybe Num ) ) [ source>> ] dip2 foundAt ;
-
-.def isChar ( Scan Num Str -- Bool )
-  [ [ source>> ] dip charAt ] dip swap
-  [ Just -> Just>> equal,
-    Nothing -> drop2 false ] call
-;
-
-.def opens ( Scan Str -- Bool )
-  [ [ source>> ] [ at>> ] bi skip ] dip
-  startsWith
-;
-
-.def liveIndex ( Num ( Maybe Num ) -- ( Maybe Num ) )
-  Nothing -> drop2 Nothing,
-  Just -> Just>> dup2 equal [ drop2 Nothing ] [ nip Just ] if
-;
-
-.def skipStars ( Scan Num -- Num )
-  StarAt
-  [ [ scan>> ] [ pos>> ] bi "*" isChar ]
-  [ dup pos>> inc >>pos ]
-  while
-  pos>>
-;
-
-.def starStep ( StarSeek -- StarSeek )
-  dup [ scan>> ] [ pos>> ] bi "*" swap fromHere
-  [ Nothing -> drop true >>done,
-    Just -> Just>>
-      over scan>> over inc "*" isChar
-      [ over scan>> swap skipStars >>pos ]
-      [ dup pick scan>> at>> inc equal
-        [ drop true >>done ]
-        [ Just >>found true >>done ]
-        if ]
-      if ] call
-;
-
-.def closeSingleStar ( Scan -- ( Maybe Num ) )
-  dup at>> inc Nothing false StarSeek
-  [ done>> not ] [ starStep ] while
-  found>>
-;
-
-.def trailingStar ( Scan Num -- Num )
-  StarAt
-  [ [ scan>> ] [ pos>> 2 add ] bi "*" isChar ]
-  [ dup pos>> inc >>pos ]
-  while
-  pos>>
-;
-
-.def closeDoubleStar ( Scan -- ( Maybe Num ) )
-  dup dup at>> 2 add
-  dup [ "**" swap fromHere ] dip swap liveIndex
-  [ Just -> Just>> trailingStar Just,
-    Nothing -> drop2 Nothing ] call
-;
-
-.def closeAt ( Scan Str -- ( Maybe Num ) )
-  dup "*" equal
-  [ drop closeSingleStar ]
-  [ dup "**" equal
-    [ drop closeDoubleStar ]
-    [ over at>> over length add
-      dup [ fromHere ] dip swap liveIndex ]
-    if ]
-  if
-;
-
-.def pieceOf ( Attempt Num -- Str )
-  [ dup scan>> [ source>> ] [ at>> ] bi
-    rot mark>> length add ] dip
-  slice
-;
-
-.def flush ( Scan -- Scan )
-  dup text>> "" equal
-  [ ]
-  [ dup text>> Plain over spans>> swap append >>spans "" >>text ]
-  if
-;
-
-.def keepSpan ( Scan Inline Num -- Scan )
-  unrot swap flush
-  dup spans>> rot append >>spans
-  swap >>at
-;
-
-.def nextOf ( Attempt Num -- Num ) swap mark>> length add ;
-
-.def written ( Attempt Num -- Scan )
-  dup2 nextOf
-  [ dup2 pieceOf pick build>> call ] dip
-  [ drop scan>> ] dip2
-  keepSpan
-;
-
-.def finish ( Attempt -- ( Maybe Scan ) )
-  dup [ scan>> ] [ mark>> ] bi closeAt
-  [ Just -> Just>> written Just,
-    Nothing -> drop2 Nothing ] call
-;
-
-.def trySpan ( Scan Str ( Str -- Inline ) -- ( Maybe Scan ) )
-  Attempt
-  dup [ scan>> ] [ mark>> ] bi opens
-  [ finish ]
-  [ drop Nothing ]
-  if
-;
-
-.def appendChar ( Scan -- Scan )
-  dup [ source>> ] [ at>> ] bi charAt
-  [ Just -> Just>> over text>> swap concat >>text,
-    Nothing -> drop ] call
-  dup at>> inc >>at
-;
-
-.def unsafeChars ( Str -- Bool )
-  dup "\\" contains
-  [ drop true ]
-  [ dup " " contains
-    [ drop true ]
-    [ dup "\t" contains
-      [ drop true ]
-      [ dup "\n" contains
-        [ drop true ]
-        [ "\r" contains ]
-        if ]
-      if ]
-    if ]
-  if
-;
-
-.def rooted ( Str -- Bool ) [ "//" startsWith not ] [ "/" startsWith ] bi and ;
-
-.def web ( Str -- Bool ) [ "https://" startsWith ] [ "http://" startsWith ] bi or ;
-
-'' Returns true for http://, https://, and single-slash rooted URLs without whitespace or backslashes.
-..def safeHref ( Str -- Bool ) [ unsafeChars not ] [ [ rooted ] [ web ] bi or ] bi and ;
-
-.example "safeHttps" < true > "https://example.com/a" safeHref ;
-
-.example "safeRooted" < true > "/notes/intro" safeHref ;
-
-.example "unsafeScript" < false > "javascript:alert(1)" safeHref ;
-
-.example "unsafeProtoRel" < false > "//evil.test" safeHref ;
-
-.def scanSlice ( Scan Num Num -- Str ) [ source>> ] dip2 slice ;
-
-.def hrefText ( Scan Num Num -- ( Maybe Str ) )
-  [ 2 add ] dip scanSlice trim
-  dup safeHref swap whenMaybe
-;
-
-.def labelText ( Scan Num -- Str ) over at>> inc swap scanSlice ;
-
-.def readyLink ( LinkCut Str -- Ready )
-  [ [ scan>> ] [ [ scan>> ] [ close>> ] bi labelText parseInline ] [ end>> inc ] tri ] dip
-  swap Ready
-;
-
-.def emitLink ( Ready -- Scan )
-  dup spans>> over href>> pick next>>
-  [ scan>> ] dip3
-  [ Link ] dip keepSpan
-;
-
-.def placeLink ( LinkCut -- ( Maybe Scan ) )
-  dup [ scan>> ] [ close>> ] [ end>> ] tri hrefText
-  [ Just -> Just>> readyLink emitLink Just,
-    Nothing -> drop2 Nothing ] call
-;
-
-.def endParen ( Scan Num -- ( Maybe Num ) ) 2 add ")" swap fromHere ;
-
-.def endLink ( Scan Num -- ( Maybe Scan ) )
-  dup2 endParen
-  [ Just -> Just>> LinkCut placeLink,
-    Nothing -> drop drop2 Nothing ] call
-;
-
-.def bracket ( Scan -- ( Maybe Num ) ) "]" over at>> inc fromHere ;
-
-.def laterClose ( Scan Num -- Bool ) [ at>> inc ] dip lt ;
-
-.def parseLink ( Scan -- ( Maybe Scan ) )
-  dup bracket
-  [ Nothing -> drop2 Nothing,
-    Just -> Just>>
-      dup2 laterClose
-      [ dup2 inc "(" isChar [ endLink ] [ drop2 Nothing ] if ]
-      [ drop2 Nothing ]
-      if ] call
-;
-
-.def tryLink ( Scan -- ( Maybe Scan ) )
-  dup dup at>> "[" isChar
-  [ parseLink ]
-  [ drop Nothing ]
-  if
-;
-
-.def wikiFromInner ( Str -- ( Maybe Inline ) )
-  trim
-  dup "" equal
-  [ drop Nothing ]
-  [ dup "|" indexOf
-    [ Just -> Just>>
-        dup2 [ 0 ] dip slice trim
-        [ inc skip trim ] dip
-        dup "" equal
-        [ drop2 Nothing ]
-        [ swap dup "" equal [ drop dup ] [ ] if WikiLink Just ]
-        if,
-      Nothing -> drop dup WikiLink Just ] call ]
-  if
-;
-
-.def emitWiki ( Scan Num -- ( Maybe Scan ) )
-  dup2 [ dup at>> 2 add ] dip scanSlice wikiFromInner
-  [ Just -> Just>> swap 2 add keepSpan Just,
-    Nothing -> drop drop2 Nothing ] call
-;
-
-.def tryWiki ( Scan -- ( Maybe Scan ) )
-  dup "[[" opens
-  [ dup "]]" over at>> 2 add fromHere
-    [ Just -> Just>> emitWiki,
-      Nothing -> drop2 Nothing ] call ]
-  [ drop Nothing ]
-  if
-;
-
-.def rubyFromInner ( Str -- ( Maybe Inline ) )
-  dup "{" contains
-  [ drop Nothing ]
-  [ dup "|" indexOf
-    [ Just -> Just>>
-        dup2 [ 0 ] dip slice trim
-        [ inc skip trim ] dip
-        swap
-        dup "|" contains
-        [ drop2 Nothing ]
-        [ over "" equal over "" equal or
-          [ drop2 Nothing ]
-          [ Ruby Just ]
-          if ]
-        if,
-      Nothing -> drop2 Nothing ] call ]
-  if
-;
-
-.def emitRuby ( Scan Num -- ( Maybe Scan ) )
-  dup2 [ dup at>> inc ] dip scanSlice rubyFromInner
-  [ Just -> Just>> swap inc keepSpan Just,
-    Nothing -> drop drop2 Nothing ] call
-;
-
-.def tryRuby ( Scan -- ( Maybe Scan ) )
-  dup "{" opens
-  [ dup "}" over at>> inc fromHere
-    [ Just -> Just>> emitRuby,
-      Nothing -> drop2 Nothing ] call ]
-  [ drop Nothing ]
-  if
-;
-
-.def orElse ( Scan ( Maybe Scan ) ( Scan -- Scan ) -- Scan )
-  _ Just _ -> drop nip Just>>,
-  _ Nothing _ -> nip call
-;
-
-.def oneSpan ( Scan -- Scan )
-  dup "`" [ Code ] trySpan
-  [ dup tryWiki
-    [ dup tryRuby
-      [ dup "**" [ parseInline Strong ] trySpan
-        [ dup "*" [ parseInline Italic ] trySpan
-          [ dup tryLink
-            [ appendChar ] orElse ]
-          orElse ]
-        orElse ]
-      orElse ]
-    orElse ]
-  orElse
-;
-
-'' Parses inline Markdown spans (bold, italic, code, safe links, [[wikilinks]], and {base|reading} furigana).
-..def parseInline ( Str -- ( Array Inline ) )
-  openScan
-  [ reading ] [ oneSpan ] while
-  flush spans>>
-;
-
-.def gapChar ( Str -- Bool ) [ " " equal ] [ "\t" equal ] bi or ;
-
-.def gapAt ( Str Num -- Bool ) charAt [ gapChar ] false maybe ;
-
-.def hashMore ( Hats -- Bool ) [ line>> ] [ n>> ] bi charAt [ "#" equal ] false maybe ;
-
-.def hashStep ( Hats -- Hats ) dup n>> inc >>n ;
-
-.def hatsOf ( Str -- Hats ) 0 Hats [ hashMore ] [ hashStep ] while ;
-
-.def inRange ( Num -- Bool ) 1 3 between ;
-
-.def gapMore ( Hats -- Bool ) [ line>> ] [ n>> ] bi gapAt ;
-
-.def titleText ( Hats -- Str )
-  [ gapMore ] [ hashStep ] while
-  [ line>> ] [ n>> ] bi skip trim
-;
-
-.def headingOf ( Str -- ( Maybe Block ) )
-  hatsOf
-  dup n>> inRange over gapMore and
-  [ dup titleText
-    dup "" equal
-    [ drop2 Nothing ]
-    [ parseInline swap n>> swap Heading Just ]
-    if ]
-  [ drop Nothing ]
-  if
-;
-
-.def fenced ( Str -- Bool ) trim "```" startsWith ;
-
-.def fenceLang ( Str -- Str ) trim "```" stripPrefix "" fromMaybe trim ;
-
-.def isRule ( Str -- Bool ) trim [ "---" equal ] [ "***" equal ] bi or ;
-
-.def stripOneSpace ( Str -- Str )
-  dup " " startsWith
-  [ 1 skip ]
-  [ dup "\t" startsWith [ 1 skip ] [ ] if ]
-  if
-;
-
-.def quoteText ( Str -- ( Maybe Str ) )
-  skipped ">" stripPrefix
-  [ Just -> Just>> stripOneSpace Just,
-    Nothing -> drop Nothing ] call
-;
-
-.def isQuote ( Str -- Bool ) quoteText isNothing not ;
-
-.def blankLead ( Cursor -- Bool ) [ line>> ] [ at>> ] bi gapAt ;
-
-.def stepCursor ( Cursor -- Cursor ) dup at>> inc >>at ;
-
-.def skipped ( Str -- Str )
-  0 Cursor
-  [ blankLead ] [ stepCursor ] while
-  [ line>> ] [ at>> ] bi skip
-;
-
-.def afterMark ( Str Str -- ( Maybe Str ) )
-  stripPrefix
-  [ Just -> Just>> trim dup "" notEqual swap whenMaybe,
-    Nothing -> drop Nothing ] call
-;
-
-.def bulletText ( Str -- ( Maybe Str ) )
-  dup "- " afterMark
-  [ Just -> nip,
-    Nothing -> drop dup "* " afterMark
-      [ Just -> nip,
-        Nothing -> drop dup "-\t" afterMark
-          [ Just -> nip,
-            Nothing -> drop "*\t" afterMark ] call ] call ] call
-;
-
-.def moreDigit ( Cursor -- Bool )
-  [ line>> ] [ at>> ] bi charAt
-  [ "0123456789" swap contains ] false maybe
-;
-
-.def orderedRest ( Cursor -- ( Maybe Str ) )
-  [ line>> ] [ at>> 2 add ] bi skip trim
-  dup "" notEqual swap whenMaybe
-;
-
-.def orderedText ( Str -- ( Maybe Str ) )
-  0 Cursor [ moreDigit ] [ stepCursor ] while
-  dup at>> 0 equal
-  [ drop Nothing ]
-  [ dup [ line>> ] [ at>> ] bi charAt [ "." equal ] false maybe
-    [ dup [ line>> ] [ at>> inc ] bi gapAt
-      [ orderedRest ]
-      [ drop Nothing ]
-      if ]
-    [ drop Nothing ]
-    if ]
-  if
-;
-
-.def itemOf ( Str -- Item )
-  skipped
-  dup bulletText
-  [ Just -> nip Just>> Unordered,
-    Nothing -> drop orderedText
-      [ Just -> Just>> Ordered,
-        Nothing -> drop Bare ] call ] call
-;
-
-.def listed ( Item -- Bool )
-  Bare -> drop false,
-  _ -> drop true
-;
-
-.def plain ( Str -- Bool )
-  dup headingOf isNothing
-  [ dup itemOf listed not
-    [ dup fenced not
-      [ dup isRule not [ isQuote not ] dip and ]
-      [ drop false ]
-      if ]
-    [ drop false ]
-    if ]
-  [ drop false ]
-  if
-;
-
-.def prevBack ( BackCount -- Bool )
-  dup at>> 0 lt not
-  [ [ text>> ] [ at>> ] bi charAt [ "\\" equal ] false maybe ]
-  [ drop false ]
-  if
-;
-
-.def stepBack ( BackCount -- BackCount )
-  dup at>> 1 sub >>at
-  dup count>> inc >>count
-;
-
-.def trailingUnescapedPipe ( Str -- Bool )
-  dup "|" endsWith
-  [ dup length 2 sub 0 BackCount
-    [ prevBack ] [ stepBack ] while
-    count>> 2 mod 0 equal ]
-  [ drop false ]
-  if
-;
-
-.def stripOuterPipes ( Str -- Str )
-  trim
-  dup "|" startsWith [ 1 skip ] [ ] if
-  dup trailingUnescapedPipe [ 0 over length 1 sub slice ] [ ] if
-;
-
-.def cellReading ( CellScan -- Bool ) [ at>> ] [ source>> length ] bi lt ;
-
-.def cellOpens ( CellScan Str -- Bool ) [ [ source>> ] [ at>> ] bi skip ] dip startsWith ;
-
-.def cellChar ( CellScan -- CellScan )
-  dup [ source>> ] [ at>> ] bi charAt
-  [ Just -> Just>> over cell>> swap concat >>cell,
-    Nothing -> drop ] call
-  dup at>> inc >>at
-;
-
-.def cellWikiClose ( CellScan -- ( Maybe Num ) )
-  [ source>> ] [ at>> 2 add ] bi "]]" swap foundAt
-;
-
-.def cellTakeWiki ( CellScan Num -- CellScan )
-  2 add
-  dup
-  [ over [ source>> ] [ at>> ] bi rot slice
-    over cell>> swap concat >>cell ] dip
-  >>at
-;
-
-.def cellRubyClose ( CellScan -- ( Maybe Num ) )
-  dup [ source>> ] [ at>> inc ] bi "}" swap foundAt
-  [ Just -> Just>>
-      dup2 [ [ source>> ] [ at>> inc ] bi ] dip slice rubyFromInner isNothing
-      [ drop2 Nothing ]
-      [ nip Just ]
-      if,
-    Nothing -> drop2 Nothing ] call
-;
-
-.def cellTakeRuby ( CellScan Num -- CellScan )
-  inc
-  dup
-  [ over [ source>> ] [ at>> ] bi rot slice
-    over cell>> swap concat >>cell ] dip
-  >>at
-;
-
-.def cellFlush ( CellScan -- CellScan )
-  dup cell>> trim over cells>> swap append >>cells
-  "" >>cell
-;
-
-.def cellStep ( CellScan -- CellScan )
-  dup "\\|" cellOpens
-  [ dup cell>> "|" concat >>cell
-    dup at>> 2 add >>at ]
-  [ dup "[[" cellOpens
-    [ dup cellWikiClose
-      [ Just -> Just>> cellTakeWiki,
-        Nothing -> drop cellChar ] call ]
-    [ dup "{" cellOpens
-      [ dup cellRubyClose
-        [ Just -> Just>> cellTakeRuby,
-          Nothing -> drop cellChar ] call ]
-      [ dup "|" cellOpens
-        [ cellFlush dup at>> inc >>at ]
-        [ cellChar ]
-        if ]
-      if ]
-    if ]
-  if
-;
-
-.def splitTableRow ( Str -- ( Array Str ) )
-  stripOuterPipes 0 "" <> CellScan
-  [ cellReading ] [ cellStep ] while
-  cellFlush cells>>
-;
-
-.def alignFrom ( Bool Bool -- TableAlign )
-  true true -> drop2 ColCenter,
-  true false -> drop2 ColLeft,
-  false true -> drop2 ColRight,
-  false false -> drop2 ColDefault
-;
-
-.def onlyDashes ( Str -- Bool )
-  dup length 0 gt
-  [ "-" "" replaceAll "" equal ]
-  [ drop false ]
-  if
-;
-
-.def parseDelimiterCell ( Str -- ( Maybe TableAlign ) )
-  trim
-  dup ":" startsWith
-  dup [ [ 1 skip ] dip ] [ ] if
-  over ":" endsWith
-  dup [ [ 0 over length 1 sub slice ] dip2 ] [ ] if
-  rot onlyDashes
-  [ alignFrom Just ]
-  [ drop2 Nothing ]
-  if
-;
-
-.def parseDelimiterRow ( Str -- ( Maybe ( Array TableAlign ) ) )
-  dup "|" contains
-  [ splitTableRow
-    dup isEmpty
-    [ drop Nothing ]
-    [ [ parseDelimiterCell ] traverse ]
-    if ]
-  [ drop Nothing ]
-  if
-;
-
-.def lineOf ( ( Array Str ) Num -- Str ) index "" fromMaybe ;
-
-.def tableHeadAt ( ( Array Str ) Num -- ( Maybe TableHead ) )
-  dup inc pick size lt
-  [ dup2 lineOf
-    dup "|" contains
-    [ splitTableRow
-      [ inc lineOf parseDelimiterRow ] dip
-      swap
-      [ Just -> Just>>
-          over size over size equal
-          [ [ [ parseInline ] map ] dip TableHead Just ]
-          [ drop2 Nothing ]
-          if,
-        Nothing -> drop2 Nothing ] call ]
-    [ drop drop2 Nothing ]
-    if ]
-  [ drop2 Nothing ]
-  if
-;
-
-.def isTableStart ( ( Array Str ) Num -- Bool ) tableHeadAt isNothing not ;
-
-.def padRow ( ( Array ( Array Inline ) ) Num -- ( Array ( Array Inline ) ) )
-  over size sub <> replicate concat
-;
-
-.def normalizeRow ( ( Array ( Array Inline ) ) Num -- ( Array ( Array Inline ) ) )
-  over size over gt
-  [ 0 swap arrSlice ]
-  [ over size over lt
-    [ padRow ]
-    [ drop ]
-    if ]
-  if
-;
-
-.def tableBodyLine ( Str -- Bool )
-  dup trim "" notEqual
-  [ dup "|" contains [ plain ] [ drop false ] if ]
-  [ drop false ]
-  if
-;
-
-.def tableMore ( TableRun -- Bool )
-  dup [ at>> ] [ lines>> size ] bi lt
-  [ [ lines>> ] [ at>> ] bi lineOf tableBodyLine ]
-  [ drop false ]
-  if
-;
-
-.def tableStep ( TableRun -- TableRun )
-  dup [ lines>> ] [ at>> ] bi lineOf splitTableRow [ parseInline ] map
-  over cols>> normalizeRow
-  over rows>> swap append >>rows
-  dup at>> inc >>at
-;
-
-.def tableFrom ( ( Array Str ) Num -- ( Maybe Read ) )
-  dup2 tableHeadAt
-  [ Just -> Just>>
-      [ 2 add ] dip
-      dup headers>> size swap
-      [ <> TableRun [ tableMore ] [ tableStep ] while ] dip
-      [ headers>> ] [ aligns>> ] bi
-      rot [ rows>> ] [ at>> ] bi
-      [ Table ] dip Read Just,
-    Nothing -> drop drop2 Nothing ] call
-;
-
-.def paraLine ( Str -- Bool ) dup trim "" equal [ drop false ] [ plain ] if ;
-
-.def paraMore ( Run -- Bool )
-  dup [ at>> ] [ lines>> size ] bi lt
-  [ dup [ lines>> ] [ at>> ] bi lineOf paraLine
-    [ [ lines>> ] [ at>> ] bi isTableStart not ]
-    [ drop false ]
-    if ]
-  [ drop false ]
-  if
-;
-
-.def paraStep ( Run -- Run ) dup at>> inc >>at ;
-
-.def paraFrom ( ( Array Str ) Num -- Read )
-  tuck Run
-  [ paraMore ] [ paraStep ] while
-  [ lines>> ] [ at>> ] bi
-  dup [ swapd arrSlice [ trim ] map " " joinWith parseInline Paragraph ] dip
-  Read
-;
-
-.def codeMore ( CodeRun -- Bool )
-  dup [ at>> ] [ lines>> size ] bi lt
-  [ [ lines>> ] [ at>> ] bi lineOf fenced not ]
-  [ drop false ]
-  if
-;
-
-.def codeStep ( CodeRun -- CodeRun ) dup at>> inc >>at ;
-
-.def codeNext ( CodeRun -- Num )
-  dup [ at>> ] [ lines>> size ] bi lt
-  [ dup [ lines>> ] [ at>> ] bi lineOf fenced
-    [ at>> inc ]
-    [ at>> ]
-    if ]
-  [ at>> ]
-  if
-;
-
-.def codeFrom ( ( Array Str ) Num -- Read )
-  dup2 lineOf fenceLang
-  swap dup inc CodeRun
-  [ codeMore ] [ codeStep ] while
-  dup [ lang>> ] [ [ lines>> ] [ from>> inc ] [ at>> ] tri arrSlice "\n" joinWith ] bi Fence
-  swap codeNext Read
-;
-
-.def quoteMore ( QuoteRun -- Bool )
-  dup [ at>> ] [ lines>> size ] bi lt
-  [ [ lines>> ] [ at>> ] bi lineOf isQuote ]
-  [ drop false ]
-  if
-;
-
-.def quoteStep ( QuoteRun -- QuoteRun )
-  dup [ lines>> ] [ at>> ] bi lineOf quoteText "" fromMaybe
-  over parts>> swap append >>parts
-  dup at>> inc >>at
-;
-
-.def quoteFrom ( ( Array Str ) Num -- Read )
-  <> QuoteRun
-  [ quoteMore ] [ quoteStep ] while
-  [ parts>> "\n" joinWith parseMarkdown Quote ] [ at>> ] bi Read
-;
-
-.def itemText ( Item -- Str )
-  Unordered -> Unordered>>,
-  Ordered -> Ordered>>,
-  Bare -> drop ""
-;
-
-.def isOrdered ( Item -- Bool )
-  Ordered -> drop true,
-  _ -> drop false
-;
-
-.def sameKind ( Roll Item -- Bool )
-  Ordered -> drop ordered>>,
-  Unordered -> drop ordered>> not,
-  Bare -> drop2 false
-;
-
-.def listMore ( Roll -- Bool )
-  dup [ at>> ] [ lines>> size ] bi lt
-  [ dup [ lines>> ] [ at>> ] bi lineOf itemOf sameKind ]
-  [ drop false ]
-  if
-;
-
-.def listStep ( Roll -- Roll )
-  dup [ lines>> ] [ at>> ] bi lineOf itemOf itemText parseInline
-  over rows>> swap append >>rows
-  dup at>> inc >>at
-;
-
-.def listRead ( Roll -- Read ) [ [ ordered>> ] [ rows>> ] bi ListBlock ] [ at>> ] bi Read ;
-
-.def listFrom ( ( Array Str ) Num -- ( Maybe Read ) )
-  dup2 lineOf itemOf
-  dup listed
-  [ isOrdered <> Roll [ listMore ] [ listStep ] while listRead Just ]
-  [ drop drop2 Nothing ]
-  if
-;
-
-.def lineNow ( Doc -- Str ) [ lines>> ] [ at>> ] bi lineOf ;
-
-.def blankNow ( Doc -- Bool ) lineNow trim "" equal ;
-
-.def stepBlank ( Doc -- Doc ) dup at>> inc >>at ;
-
-.def skipBlock ( Block -- Bool )
-  Paragraph -> Paragraph>> isEmpty,
-  Quote -> Quote>> isEmpty,
-  Fence -> Fence>> nip trim "" equal,
-  _ -> drop false
-;
-
-.def keepBlock ( Doc Block -- Doc )
-  dup skipBlock
-  [ drop ]
-  [ over blocks>> swap append >>blocks ]
-  if
-;
-
-.def absorb ( Doc Read -- Doc )
-  [ block>> ] [ next>> ] bi
-  [ keepBlock ] dip >>at
-;
-
-.def readCode ( Doc -- Doc ) dup [ lines>> ] [ at>> ] bi codeFrom absorb ;
-
-.def readQuote ( Doc -- Doc ) dup [ lines>> ] [ at>> ] bi quoteFrom absorb ;
-
-.def held ( Doc Block -- Doc ) keepBlock dup at>> inc >>at ;
-
-.def readRest ( Doc -- Doc )
-  dup [ lines>> ] [ at>> ] bi listFrom
-  [ Just -> Just>> absorb,
-    Nothing -> drop
-      dup [ lines>> ] [ at>> ] bi tableFrom
-      [ Just -> Just>> absorb,
-        Nothing -> drop dup [ lines>> ] [ at>> ] bi paraFrom absorb ] call ] call
-;
-
-.def stepDoc ( Doc -- Doc )
-  dup blankNow
-  [ stepBlank ]
-  [ dup lineNow fenced
-    [ readCode ]
-    [ dup lineNow headingOf
-      [ Just -> Just>> held,
-        Nothing -> drop
-          dup lineNow isRule
-          [ Rule held ]
-          [ dup lineNow isQuote
-            [ readQuote ]
-            [ readRest ]
-            if ]
-          if ] call ]
-    if ]
-  if
-;
-
-.def moreDoc ( Doc -- Bool ) [ at>> ] [ lines>> size ] bi lt ;
-
-'' Parses a Markdown document string into an array of Block values.
-..def parseMarkdown ( Str -- ( Array Block ) )
-  "\r\n" "\n" replaceAll
-  "\r" "\n" replaceAll
-  lines 0 <> Doc
-  [ moreDoc ] [ stepDoc ] while
-  blocks>>
-;
+.use "@plylang/prelude" concat map show ;
+.use "@plylang/maybe" Maybe Just Nothing ;
+.use "@plylang/strings" joinWith ;
+..use "Ast"
+  Inline Plain Italic Strong Strike Code Link Image WikiLink Ruby FootnoteRef LineBreak
+  TableAlign ColDefault ColLeft ColCenter ColRight
+  ListKind BulletList OrderedList ListItem
+  AlertKind AlertNote AlertTip AlertImportant AlertWarning AlertCaution
+  FootnoteDef LinkDef
+  Block Heading Paragraph ListBlock Quote Alert Fence Table Footnotes Rule
+  safeHref
+;
+..use "Inline" parseInline ;
+..use "Block" parseMarkdown ;
 
 ' --------------------------------------------------------------------------------------------------
 ' Checks
+.def maybeStrSay ( ( Maybe Str ) -- Str )
+  Just -> Just>> "|" swap concat,
+  Nothing -> drop ""
+;
+
 .def spanSay ( Inline -- Str )
   Plain -> Plain>> "t:" swap concat,
   Italic -> Italic>> spansSay "e(" swap concat ")" concat,
   Strong -> Strong>> spansSay "s(" swap concat ")" concat,
+  Strike -> Strike>> spansSay "x(" swap concat ")" concat,
   Code -> Code>> "c:" swap concat,
-  Link -> Link>> [ spansSay "l:" swap concat "|" concat ] dip concat,
+  Link -> Link>> maybeStrSay [ [ spansSay "l:" swap concat "|" concat ] dip concat ] dip concat,
+  Image -> Image>> maybeStrSay [ [ "img:" swap concat "|" concat ] dip concat ] dip concat,
   WikiLink -> WikiLink>> [ "w:" swap concat "|" concat ] dip concat,
-  Ruby -> Ruby>> [ "r:" swap concat "|" concat ] dip concat
+  Ruby -> Ruby>> [ "r:" swap concat "|" concat ] dip concat,
+  FootnoteRef -> FootnoteRef>> "fn:" swap concat,
+  LineBreak -> drop "br"
 ;
 
 .def spansSay ( ( Array Inline ) -- Str ) [ spanSay ] map "|" joinWith ;
 
 .def rowsSay ( ( Array ( Array Inline ) ) -- Str ) [ spansSay ] map ";" joinWith ;
 
-.def markOf ( Bool -- Str ) [ "ol:" ] [ "ul:" ] if ;
+.def listKindSay ( ListKind -- Str )
+  BulletList -> drop "ul",
+  OrderedList -> OrderedList>> show "ol" swap concat
+;
+
+.def tightSay ( Bool -- Str ) [ "t:" ] [ "l:" ] if ;
+
+.def checkSay ( ( Maybe Bool ) -- Str )
+  Just -> Just>> [ "[x]" ] [ "[ ]" ] if,
+  Nothing -> drop ""
+;
+
+.def listItemSay ( ListItem -- Str )
+  [ checked>> checkSay ] [ blocks>> [ blockSay ] map ";" joinWith ] bi concat
+;
+
+.def listItemsSay ( ( Array ListItem ) -- Str ) [ listItemSay ] map "," joinWith ;
+
+.def alertKindSay ( AlertKind -- Str )
+  AlertNote -> drop "note",
+  AlertTip -> drop "tip",
+  AlertImportant -> drop "important",
+  AlertWarning -> drop "warning",
+  AlertCaution -> drop "caution"
+;
 
 .def alignSay ( TableAlign -- Str )
   ColDefault -> drop "-",
@@ -972,20 +80,32 @@
   [ rowsSay ] map "/" joinWith
 ;
 
+.def footDefSay ( FootnoteDef -- Str )
+  [ label>> ] [ blocks>> [ blockSay ] map ";" joinWith ] bi
+  [ ":" concat ] dip concat
+;
+
 .def blocksSay ( ( Array Block ) -- Str ) [ blockSay ] map "\n" joinWith ;
 
 .def blockSay ( Block -- Str )
   Heading -> Heading>> [ show "h" swap concat ":" concat ] [ spansSay ] bis concat,
   Paragraph -> Paragraph>> spansSay "p:" swap concat,
-  ListBlock -> ListBlock>> [ markOf ] [ rowsSay ] bis concat,
+  ListBlock -> ListBlock>>
+    listItemsSay
+    [ tightSay ] dip
+    [ listKindSay ] dip2
+    [ concat ] dip concat,
   Quote -> Quote>> [ blockSay ] map ";" joinWith "q[" swap concat "]" concat,
-  Fence -> Fence>> [ "f(" swap concat "):" concat ] dip concat,
+  Alert -> Alert>> [ alertKindSay "a(" swap concat ")[" concat ] [ [ blockSay ] map ";" joinWith "]" concat ] bis concat,
+  Fence -> Fence>> [ [ Just -> Just>>, Nothing -> drop "" ] call ] dip
+    [ "f(" swap concat "):" concat ] dip concat,
   Table -> Table>>
     tableRowsSay
     [ alignsSay ] dip
     [ rowsSay ] dip2
     [ [ "tbl(" swap concat "|" concat ] dip concat "):" concat ] dip
     concat,
+  Footnotes -> Footnotes>> [ footDefSay ] map ";" joinWith "fns[" swap concat "]" concat,
   Rule -> drop "hr"
 ;
 
@@ -993,148 +113,126 @@
 
 .def saidBlocks ( Str -- Str ) parseMarkdown blocksSay ;
 
-.example "emWord" < "e(t:мир)" > "*мир*" saidSpans ;
-
-.example "mixedEm" < "t:a |e(t:b)|t: c" > "a *b* c" saidSpans ;
-
-.example "strongAndEm" < "s(t:жир)|t: и |e(t:курсив)" >
-  "**жир** и *курсив*" saidSpans
+.test "safeUrls" < true >
+  "https://example.com/a" safeHref
 ;
 
-.example "codeWord" < "c:код" > "`код`" saidSpans ;
-
-.example "emptyMark" < "t:****" > "****" saidSpans ;
-
-.example "siteLink" < "l:t:урок|/textbook/1" > "[урок](/textbook/1)" saidSpans ;
-
-.example "webLink" < "l:t:a|https://example.com" > "[a](https://example.com)" saidSpans ;
-
-.example "scriptLink" < "t:[x](javascript:alert(1))" > "[x](javascript:alert(1))" saidSpans ;
-
-.example "slashLink" < "t:[a](//evil.com)" > "[a](//evil.com)" saidSpans ;
-
-.example "emptyLabel" < "t:[](/textbook/1)" > "[](/textbook/1)" saidSpans ;
-
-.example "wikiSimple" < "t:See |w:rust|rust|t:." > "See [[rust]]." saidSpans ;
-
-.example "wikiLabeled" < "w:@notes/rust|Rust Guide" > "[[@notes/rust|Rust Guide]]" saidSpans ;
-
-.example "wikiEmpty" < "t:[[]]" > "[[]]" saidSpans ;
-
-.example "oneHeading" < "h1:t:Заголовок" > "# Заголовок" saidBlocks ;
-
-.example "tightHeading" < "p:t:#Заголовок" > "#Заголовок" saidBlocks ;
-
-.example "deepHeading" < "p:t:#### Нет" > "#### Нет" saidBlocks ;
-
-.example "wrappedParagraph" < "p:t:раз два" > "раз\r\nдва" saidBlocks ;
-
-.example "twoParagraphs" < "p:t:раз\np:t:два" > "раз\n\nдва" saidBlocks ;
-
-.example "dashList" < "ul:t:один;t:два" > "- один\n- два" saidBlocks ;
-
-.example "numberList" < "ol:t:один;t:два" > "1. один\n2. два" saidBlocks ;
-
-.example "quoteBlock" < "q[p:t:a |s(t:b)]" > "> a **b**" saidBlocks ;
-
-.example "ruleBlock" < "hr" > "---" saidBlocks ;
-
-.example "fencedCode" < "f(rust):fn main() {}" > "```rust\nfn main() {}\n```" saidBlocks ;
-
-.example "emptyFence" < "" > "```\n```" saidBlocks ;
-
-.example "tableBasic" < "tbl(t:A;t:B|-,-):t:1;t:2/t:3;t:4" >
-  "| A | B |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |" saidBlocks
+.test "safeRooted" < true >
+  "/notes/intro" safeHref
 ;
 
-.example "tableAlignments" < "tbl(t:Left;t:Center;t:Right|L,C,R):t:a;t:b;t:c" >
-  "| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |" saidBlocks
+.test "safeAnchor" < true >
+  "#section-1" safeHref
 ;
 
-.example "tableNoOuterPipes" < "tbl(t:Name;t:Val|-,R):s(t:x);c:1" >
-  "Name | Val\n--- | ---:\n**x** | `1`" saidBlocks
+.test "unsafeScript" < false >
+  "javascript:alert(1)" safeHref
 ;
 
-.example "tableHeaderOnly" < "tbl(t:A;t:B|-,-):" >
-  "| A | B |\n| --- | --- |" saidBlocks
+.test "unsafeProtoRel" < false >
+  "//evil.test" safeHref
 ;
 
-.example "tableEscapedAndWikiPipe" < "tbl(t:Col;t:Link|-,-):t:a|b;w:rust|Rust" >
-  "| Col | Link |\n| --- | --- |\n| a\\|b | [[rust|Rust]] |" saidBlocks
+.test "emAndStrongAndStrike" < "e(t:мир)|t: |s(t:жир)|t: |x(t:нет)" >
+  "*мир* **жир** ~~нет~~" saidSpans
 ;
 
-.example "tableNormalizeRows" < "tbl(t:A;t:B|-,-):t:1;/t:2;t:3" >
-  "| A | B |\n| --- | --- |\n| 1 |\n| 2 | 3 | 4 |" saidBlocks
+.test "underscoreEmphasisIntrawordSafe" < "t:foo_bar_baz |e(t:em)|t: |s(t:strong)" >
+  "foo_bar_baz _em_ __strong__" saidSpans
 ;
 
-.example "tableMismatchFallsBack" < "p:t:| A | B | | --- |" >
-  "| A | B |\n| --- |" saidBlocks
+.test "multiBacktickCode" < "c:a `b` c" >
+  "`` a `b` c ``" saidSpans
 ;
 
-.example "tableAfterParagraph" < "p:t:Intro\ntbl(t:A;t:B|-,-):t:1;t:2" >
-  "Intro\n| A | B |\n| - | - |\n| 1 | 2 |" saidBlocks
+.test "backslashEscapes" < "t:*not italic* [not link]" >
+  "\\*not italic\\* \\[not link\\]" saidSpans
 ;
 
-.example "tableSingleColumn" < "tbl(t:Solo|C):t:val" >
-  "| Solo |\n| :---: |\n| val |" saidBlocks
+.test "imageAndLinkTitles" < "img:alt|/a.png|Pic|t: |l:t:go|https://example.com|Site" >
+  "![alt](/a.png \"Pic\") [go](https://example.com \"Site\")" saidSpans
 ;
 
-.example "tableEmptyCellsAndTrailingEscapedPipe" < "tbl(;t:B|-,-):t:a;t:|" >
-  "| | B |\n| - | - |\n| a | \\|" saidBlocks
+.test "autolinks" < "l:t:https://a.test|https://a.test|t: and |l:t:https://b.test/x|https://b.test/x|t:." >
+  "<https://a.test> and https://b.test/x." saidSpans
 ;
 
-.example "tableInvalidDelimiterFallsBack" < "p:t:| A | B | | --- | :: |" >
-  "| A | B |\n| --- | :: |" saidBlocks
+.test "hardLineBreaks" < "p:t:one|br|t:two|br|t:three" >
+  "one  \ntwo\\\nthree" saidBlocks
 ;
 
-.example "rubyBasic" < "r:本|ほん" > "{本|ほん}" saidSpans ;
-
-.example "rubyInSentence" < "t:これは|r:日本語|にほんご|t:です。" >
-  "これは{日本語|にほんご}です。" saidSpans
+.test "headingsSixLevelsAndSetext" < "h1:t:One\nh4:t:Four\nh6:t:Six\nh1:t:Set1\nh2:t:Set2" >
+  "# One #\n\n#### Four\n\n###### Six\n\nSet1\n===\n\nSet2\n---" saidBlocks
 ;
 
-.example "rubyTrimmed" < "r:東京|とうきょう" > "{ 東京 | とうきょう }" saidSpans ;
-
-.example "rubyInCodeUnchanged" < "c:{本|ほん}" > "`{本|ほん}`" saidSpans ;
-
-.example "rubyInvalidFallsBack" < "t:{本} {本|} {|ほん} {a|b|c}" >
-  "{本} {本|} {|ほん} {a|b|c}" saidSpans
+.test "nestedListsAndBlocksInItems" < "ult:p:t:outer;ult:p:t:sub1,p:t:sub2,p:t:next;q[p:t:note]" >
+  "- outer\n  - sub1\n  - sub2\n- next\n  > note" saidBlocks
 ;
 
-.example "rubyAfterOpenBrace" < "t:{foo |r:本|ほん" > "{foo {本|ほん}" saidSpans ;
-
-.example "rubyInsideTable" < "tbl(t:Word;t:Meaning|-,-):r:本|ほん;t:book" >
-  "| Word | Meaning |\n| --- | --- |\n| {本|ほん} | book |" saidBlocks
+.test "orderedStartAndTaskList" < "ol3t:p:t:third,p:t:fourth\nult:[ ]p:t:todo,[x]p:t:done" >
+  "3. third\n4. fourth\n\n- [ ] todo\n- [x] done" saidBlocks
 ;
 
-.example "rubyInsideStrongAndItalic" < "s(r:分|わ|t:ける)|t: и |e(r:上手|じょうず|t:な |r:人|ひと)" >
-  "**{分|わ}ける** и *{上手|じょうず}な {人|ひと}*" saidSpans
+.test "looseList" < "ull:p:t:first,p:t:second" >
+  "- first\n\n- second" saidBlocks
 ;
 
-.example "rubyInsideLink" < "l:r:本|ほん|/word/hon" >
-  "[{本|ほん}](/word/hon)" saidSpans
+.test "tildeAndNestedFence" < "f(md):```rust\nfn main() {}\n```\nf(py):x = 1" >
+  "````md\n```rust\nfn main() {}\n```\n````\n\n~~~py\nx = 1\n~~~" saidBlocks
 ;
 
-.example "strongInsideItalic" < "e(t:デパート|s(t:へ)|t: いきます)" >
-  "*デパート**へ** いきます*" saidSpans
+.test "githubAlerts" < "a(note)[p:t:Remember |s(t:this)]" >
+  "> [!NOTE]\n> Remember **this**" saidBlocks
 ;
 
-.example "boldItalicNested" < "s(e(r:本|ほん))" >
-  "***{本|ほん}***" saidSpans
+.test "tableCodeSpanPipe" < "tbl(t:Expr;t:Desc|-,-):c:a | b;t:or" >
+  "| Expr | Desc |\n| --- | --- |\n| `a | b` | or |" saidBlocks
 ;
 
-.example "rubyInListAndQuote" < "ul:r:今日|きょう|t:は |s(r:分|わ|t:ける)\nq[p:s(t:注意:)|t: |s(r:入|い|t:れる)]" >
-  "- {今日|きょう}は **{分|わ}ける**\n\n> **注意:** **{入|い}れる**" saidBlocks
+.test "referenceLinksAndFootnotes" < "p:t:See |l:t:Ply|https://ply.dev|Ply|fn:1\nfns[1:p:t:Footnote text]" >
+  "See [Ply][p][^1]\n\n[p]: https://ply.dev \"Ply\"\n[^1]: Footnote text" saidBlocks
 ;
 
-.example "quoteWithListAndBlankLine" < "q[p:s(t:Ответы:);ol:s(t:この)|t: — |r:本|ほん;s(t:あの)|t: — |r:山|やま;p:t:Итог]" >
-  "> **Ответы:**\n> 1. **この** — {本|ほん}\n> 2. **あの** — {山|やま}\n>\n> Итог" saidBlocks
+.test "rubyInsideStrongAndNestedList" < "ult:p:s(r:分|わ|t:ける);ult:p:e(r:本|ほん)" >
+  "- **{分|わ}ける**\n  - *{本|ほん}*" saidBlocks
 ;
 
-.example "quoteWithUnorderedList" < "q[ul:s(t:のる)|t: → |c:くるまに;s(t:みる)|t: → |r:見|み|t:る]" >
-  "> - **のる** → `くるまに`\n> - **みる** → {見|み}る" saidBlocks
+.test "quoteWithListAndRuby" < "q[p:s(t:Ответы:);ol1t:p:s(t:この)|t: — |r:本|ほん,p:s(t:あの)|t: — |r:山|やま]" >
+  "> **Ответы:**\n> 1. **この** — {本|ほん}\n> 2. **あの** — {山|やま}" saidBlocks
 ;
 
-.example "nestedQuotes" < "q[q[p:r:本|ほん]]" >
-  "> > {本|ほん}" saidBlocks
+.test "deepThreeLevelMixedList" < "ult:p:t:L1;ol1t:p:t:L2;ult:p:t:L3" >
+  "- L1\n  1. L2\n     + L3" saidBlocks
+;
+
+.test "listItemWithMultiParaCodeAndTable" < "ull:p:t:Intro;p:t:Second;f(js):x + 1;tbl(t:A;t:B|-,-):t:1;t:2" >
+  "- Intro\n\n  Second\n\n  ```js\n  x + 1\n  ```\n\n  | A | B |\n  | - | - |\n  | 1 | 2 |" saidBlocks
+;
+
+.test "differentListKindsSplit" < "ult:p:t:a\nol1t:p:t:b" >
+  "- a\n1) b" saidBlocks
+;
+
+.test "indentedCodeBlockAndThematicBreaks" < "f():a = 1\nb = 2\nhr\nhr" >
+  "    a = 1\n    b = 2\n\n___\n\n- - -" saidBlocks
+;
+
+.test "collapsedShortcutAndImageRefs" < "p:l:t:Docs|/docs|t: |l:t:Home|/|t: |img:Logo|/logo.png|Brand" >
+  "[Docs][] [Home] ![Logo][pic]\n\n[docs]: /docs\n[home]: /\n[pic]: /logo.png \"Brand\"" saidBlocks
+;
+
+.test "parensInUrlAndUnsafeRejected" < "p:l:t:Rust|https://en.wikipedia.org/wiki/Rust_(lang)|t: ![x](javascript:alert(1))" >
+  "[Rust](https://en.wikipedia.org/wiki/Rust_(lang)) ![x](javascript:alert(1))" saidBlocks
+;
+
+.test "multiParagraphFootnote" < "p:t:Hi|fn:n1\nfns[n1:p:t:First;p:t:Second]" >
+  "Hi[^n1]\n\n[^n1]: First\n\n    Second" saidBlocks
+;
+
+.test "boldInsideItalicAndBoldItalicRuby" < "e(t:デパート|s(t:へ)|t: いきます)|t: |s(e(r:本|ほん))" >
+  "*デパート**へ** いきます* ***{本|ほん}***" saidSpans
+;
+
+.test "allFiveAlerts" < "a(note)[p:t:n]\na(tip)[p:t:t]\na(important)[p:t:i]\na(warning)[p:t:w]\na(caution)[p:t:c]" >
+  "> [!NOTE]\n> n\n\n> [!TIP]\n> t\n\n> [!IMPORTANT]\n> i\n\n> [!WARNING]\n> w\n\n> [!CAUTION]\n> c" saidBlocks
 ;

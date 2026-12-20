@@ -1,0 +1,1121 @@
+'' Full GitHub Flavored Markdown block parser:
+'' nested recursive lists, task lists, loose/tight lists, ATX H1-H6 & Setext headings,
+'' backtick/tilde fences, indented code blocks, thematic breaks, blockquotes, GitHub alerts,
+'' tables, reference link definitions, and footnotes.
+
+.use "@plylang/prelude"
+  equal notEqual lt gt between and or not add sub inc dec mod concat append prepend map filter
+  size isEmpty
+;
+.use "@plylang/maybe" Maybe Just Nothing isNothing maybe fromMaybe whenMaybe ;
+.use "@plylang/arrays" index slice .arrSlice replicate ;
+.use "@plylang/map" Map emptyMap lookup insert ;
+.use "@plylang/numbers" fromString ;
+.use "@plylang/strings"
+  length lines slice skip trim startsWith endsWith stripPrefix contains indexOf charAt joinWith
+  replaceAll toUpper
+;
+.use "@plylang/recursion" while ;
+.use "Ast"
+  Inline Plain TableAlign ListKind BulletList OrderedList ListItem AlertKind AlertNote AlertTip
+  AlertImportant AlertWarning AlertCaution FootnoteDef LinkDef Block Heading Paragraph ListBlock
+  Quote Alert Fence Table Footnotes Rule safeHref normalizeLabel
+;
+.use "Inline" parseInlineWith ;
+.use "Table" TableRead tableFrom isTableStart ;
+
+.data IndentScan .line Str .pos Num .col Num ;
+
+.data StripScan .line Str .limit Num .pos Num .col Num .pad Num ;
+
+.data Hats .line Str .n Num ;
+
+.data FenceOpen .indent Num .ch Str .len Num .lang (Maybe Str) ;
+
+.data CodeRun
+  .lines (Array Str)
+  .open FenceOpen
+  .from Num
+  .at Num
+;
+
+.data IndCodeRun .lines (Array Str) .at Num .parts (Array Str) .blanks Num ;
+
+.data QuoteRun .lines (Array Str) .at Num .parts (Array Str) ;
+
+.data Marker
+  .indent Num
+  .contentIndent Num
+  .delim Str
+  .ordered Bool
+  .start Num
+  .rest Str
+;
+
+.data ItemCollect
+  .lines (Array Str)
+  .at Num
+  .contentIndent Num
+  .parts (Array Str)
+  .blanks Num
+  .hadInnerBlank Bool
+  .fenceCh (Maybe Str)
+  .fenceLen Num
+  .done Bool
+;
+
+.data ItemRead
+  .parts (Array Str)
+  .next Num
+  .hadInnerBlank Bool
+  .trailingBlanks Num
+;
+
+.data ListRun
+  .defs (Map Str LinkDef)
+  .lines (Array Str)
+  .at Num
+  .ordered Bool
+  .delim Str
+  .start Num
+  .loose Bool
+  .prevBlanks Num
+  .items (Array ListItem)
+  .done Bool
+;
+
+.data ParaRun
+  .defs (Map Str LinkDef)
+  .lines (Array Str)
+  .at Num
+  .parts (Array Str)
+  .setext (Maybe Num)
+  .done Bool
+;
+
+.data Read .block Block .next Num ;
+
+.data Doc
+  .defs (Map Str LinkDef)
+  .lines (Array Str)
+  .at Num
+  .blocks (Array Block)
+;
+
+.data RawFootnote .label Str .parts (Array Str) ;
+
+.data PreScan
+  .lines (Array Str)
+  .at Num
+  .defs (Map Str LinkDef)
+  .rawNotes (Array RawFootnote)
+  .body (Array Str)
+  .fenceCh (Maybe Str)
+  .fenceLen Num
+;
+
+.data FootCollect .lines (Array Str) .at Num .parts (Array Str) .blanks Num .done Bool ;
+
+.data DigitScan .line Str .pos Num ;
+
+.data CharCount .line Str .ch Str .pos Num .count Num ;
+
+.def lineOf ( ( Array Str ) Num -- Str ) index "" fromMaybe ;
+
+.def isBlank ( Str -- Bool ) trim "" equal ;
+
+.def charIs ( Str Num Str -- Bool )
+  [ charAt ] dip swap
+  [ Just -> Just>> equal,
+    Nothing -> drop2 false ] call
+;
+
+' --------------------------------------------------------------------------------------------------
+' Indentation and tab-stop helpers (4-column tab stops)
+.def indentStep ( IndentScan -- IndentScan )
+  dup [ line>> ] [ pos>> ] bi charAt
+  [ Just -> Just>>
+      dup " " equal
+      [ drop dup pos>> inc >>pos dup col>> inc >>col ]
+      [ drop dup pos>> inc >>pos
+        dup col>> dup 4 mod 4 swap sub add >>col ]
+      if,
+    Nothing -> drop ] call
+;
+
+.def indentMore ( IndentScan -- Bool )
+  [ line>> ] [ pos>> ] bi charAt
+  [ Just -> Just>> [ " " equal ] [ "\t" equal ] bi or,
+    Nothing -> drop false ] call
+;
+
+.def indentOf ( Str -- Num )
+  0 0 IndentScan
+  [ indentMore ] [ indentStep ] while
+  col>>
+;
+
+.def stripMore ( StripScan -- Bool )
+  dup [ col>> ] [ limit>> ] bi lt
+  [ [ line>> ] [ pos>> ] bi charAt
+    [ Just -> Just>> [ " " equal ] [ "\t" equal ] bi or,
+      Nothing -> drop false ] call ]
+  [ drop false ]
+  if
+;
+
+.def stripStep ( StripScan -- StripScan )
+  dup [ line>> ] [ pos>> ] bi charAt
+  [ Just -> Just>>
+      " " equal
+      [ dup pos>> inc >>pos dup col>> inc >>col ]
+      [ dup col>> dup 4 mod 4 swap sub add
+        over limit>> over lt
+        [ over limit>> sub >>pad
+          dup limit>> >>col
+          dup pos>> inc >>pos ]
+        [ >>col dup pos>> inc >>pos ]
+        if ]
+      if,
+    Nothing -> drop ] call
+;
+
+.def spacesStr ( Num -- Str ) " " replicate "" joinWith ;
+
+.def stripIndent ( Str Num -- Str )
+  0 0 0 StripScan
+  [ stripMore ] [ stripStep ] while
+  [ pad>> spacesStr ] [ [ line>> ] [ pos>> ] bi skip ] bi concat
+;
+
+.def stripUpTo3 ( Str -- Str ) 3 stripIndent ;
+
+.def countLeadingChar ( Str Str Num -- Num )
+  0 CharCount
+  [ [ line>> ] [ pos>> ] [ ch>> ] tri charIs ]
+  [ dup pos>> inc >>pos dup count>> inc >>count ]
+  while
+  count>>
+;
+
+' --------------------------------------------------------------------------------------------------
+' Thematic breaks (---, ***, ___, - - -, etc.)
+.def ruleChar ( Str -- Bool )
+  [ "-" equal ] [ "*" equal ] [ "_" equal ] tri or or
+;
+
+.def isRule ( Str -- Bool )
+  dup indentOf 4 lt
+  [ stripUpTo3
+    " " "" replaceAll "\t" "" replaceAll
+    dup length 3 lt
+    [ drop false ]
+    [ dup 0 charAt
+      [ Just -> Just>>
+          dup ruleChar
+          [ "" replaceAll "" equal ]
+          [ drop2 false ]
+          if,
+        Nothing -> drop2 false ] call ]
+    if ]
+  [ drop false ]
+  if
+;
+
+' --------------------------------------------------------------------------------------------------
+' Fenced code blocks (``` and ~~~, >= 3 chars)
+.def firstWord ( Str -- ( Maybe Str ) )
+  trim
+  dup "" equal
+  [ drop Nothing ]
+  [ dup " " indexOf
+    [ Just -> Just>> [ 0 ] dip slice Just,
+      Nothing -> drop
+        dup "\t" indexOf
+        [ Just -> Just>> [ 0 ] dip slice Just,
+          Nothing -> drop Just ] call ] call ]
+  if
+;
+
+.data FenceCand .indent Num .line Str .ch Str .len Num ;
+
+.def finishFenceCand ( FenceCand -- ( Maybe FenceOpen ) )
+  dup [ line>> ] [ len>> ] bi skip
+  over ch>> "`" equal over "`" contains and
+  [ drop2 Nothing ]
+  [ firstWord
+    { .lang
+      dup indent>> .indent
+      dup ch>> .ch
+      len>> .len } FenceOpen Just ]
+  if
+;
+
+.def parseFenceOpen ( Str -- ( Maybe FenceOpen ) )
+  dup indentOf
+  dup 4 lt
+  [ swap stripUpTo3
+    dup 0 charAt
+    [ Just -> Just>>
+        dup "`" equal over "~" equal or
+        [ dup2 0 countLeadingChar
+          dup 3 lt
+          [ drop drop2 drop Nothing ]
+          [ FenceCand finishFenceCand ]
+          if ]
+        [ drop drop2 Nothing ]
+        if,
+      Nothing -> drop drop2 Nothing ] call ]
+  [ drop2 Nothing ]
+  if
+;
+
+.def isFenceClose ( Str Str Num -- Bool )
+  pick indentOf 4 lt
+  [ [ stripUpTo3 ] dip2
+    [ dup2 0 countLeadingChar ] dip
+    over swap lt
+    [ drop drop2 false ]
+    [ nip skip trim "" equal ]
+    if ]
+  [ drop drop2 false ]
+  if
+;
+
+.def isFenced ( Str -- Bool ) parseFenceOpen isNothing not ;
+
+' --------------------------------------------------------------------------------------------------
+' ATX headings (# .. ######) and Setext underlines (=== / ---)
+.def gapChar ( Str -- Bool ) [ " " equal ] [ "\t" equal ] bi or ;
+
+.def gapAt ( Str Num -- Bool ) charAt [ gapChar ] false maybe ;
+
+.def hashMore ( Hats -- Bool ) [ line>> ] [ n>> ] bi charAt [ "#" equal ] false maybe ;
+
+.def hashStep ( Hats -- Hats ) dup n>> inc >>n ;
+
+.def stripClosingHashes ( Str -- Str )
+  trim
+  dup "#" endsWith
+  [ dup
+    [ "#" endsWith ]
+    [ 0 over length dec slice ]
+    while
+    dup "" equal
+    [ nip ]
+    [ dup " " endsWith over "\t" endsWith or
+      [ trim nip ]
+      [ drop ]
+      if ]
+    if ]
+  [ ]
+  if
+;
+
+.def headingOf ( ( Map Str LinkDef ) Str -- ( Maybe Block ) )
+  dup indentOf 4 lt
+  [ stripUpTo3 0 Hats [ hashMore ] [ hashStep ] while
+    dup n>> 1 6 between
+    [ dup [ line>> ] [ n>> ] bi dup2 [ length ] dip equal
+      [ drop2 true ]
+      [ gapAt ]
+      if ]
+    [ false ]
+    if
+    [ [ n>> ] [ [ line>> ] [ n>> ] bi skip stripClosingHashes ] bi
+      ' stack: defs level title
+      rot swap parseInlineWith Heading Just ]
+    [ drop2 Nothing ]
+    if ]
+  [ drop2 Nothing ]
+  if
+;
+
+.def isHeadingLine ( Str -- Bool ) emptyMap swap headingOf isNothing not ;
+
+.def setextLevel ( Str -- ( Maybe Num ) )
+  dup indentOf 4 lt
+  [ trim
+    dup "" equal
+    [ drop Nothing ]
+    [ dup "=" "" replaceAll "" equal
+      [ drop 1 Just ]
+      [ "-" "" replaceAll "" equal [ 2 Just ] [ Nothing ] if ]
+      if ]
+    if ]
+  [ drop Nothing ]
+  if
+;
+
+' --------------------------------------------------------------------------------------------------
+' Blockquotes (>) and GitHub Alerts (> [!NOTE] .. > [!CAUTION])
+.def stripOneSpace ( Str -- Str )
+  dup " " startsWith
+  [ 1 skip ]
+  [ dup "\t" startsWith [ 1 skip ] [ ] if ]
+  if
+;
+
+.def quoteText ( Str -- ( Maybe Str ) )
+  dup indentOf 4 lt
+  [ stripUpTo3 ">" stripPrefix
+    [ Just -> Just>> stripOneSpace Just,
+      Nothing -> drop Nothing ] call ]
+  [ drop Nothing ]
+  if
+;
+
+.def isQuote ( Str -- Bool ) quoteText isNothing not ;
+
+.def parseAlertTag ( Str -- ( Maybe AlertKind ) )
+  trim toUpper
+  dup "[!NOTE]" equal
+  [ drop AlertNote Just ]
+  [ dup "[!TIP]" equal
+    [ drop AlertTip Just ]
+    [ dup "[!IMPORTANT]" equal
+      [ drop AlertImportant Just ]
+      [ dup "[!WARNING]" equal
+        [ drop AlertWarning Just ]
+        [ "[!CAUTION]" equal [ AlertCaution Just ] [ Nothing ] if ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+' --------------------------------------------------------------------------------------------------
+' List markers (-, *, +, 1., 1))
+.def isDigit ( Str -- Bool ) "0123456789" swap contains ;
+
+.def countDigits ( Str -- Num )
+  0 DigitScan
+  [ [ line>> ] [ pos>> ] bi charAt [ isDigit ] false maybe ]
+  [ dup pos>> inc >>pos ]
+  while
+  pos>>
+;
+
+.data MarkerSpec
+  .indent Num
+  .width Num
+  .delim Str
+  .ordered Bool
+  .start Num
+  .after Str
+;
+
+.def markerWith ( MarkerSpec Num Str -- Marker )
+  { .rest
+    .contentIndent
+    dup indent>> .indent
+    dup delim>> .delim
+    dup ordered>> .ordered
+    start>> .start } Marker
+;
+
+.def makeMarker ( MarkerSpec -- ( Maybe Marker ) )
+  dup after>> isBlank
+  [ dup [ indent>> ] [ width>> ] bi add inc "" markerWith Just ]
+  [ dup after>> indentOf
+    dup 0 equal
+    [ drop2 Nothing ]
+    [ dup 4 gt
+      [ drop
+        dup [ indent>> ] [ width>> ] bi add inc
+        over after>> 1 stripIndent
+        markerWith Just ]
+      [ dup [ over [ indent>> ] [ width>> ] bi add add ] dip
+        pick after>> swap stripIndent
+        markerWith Just ]
+      if ]
+    if ]
+  if
+;
+
+.def bulletMarker ( Num Str -- ( Maybe Marker ) )
+  dup 0 charAt
+  [ Just -> Just>>
+      dup [ "-" equal ] [ "*" equal ] [ "+" equal ] tri or or
+      [ { .delim
+          1 skip .after
+          .indent
+          1 .width
+          false .ordered
+          1 .start } MarkerSpec makeMarker ]
+      [ drop drop2 Nothing ]
+      if,
+    Nothing -> drop drop2 Nothing ] call
+;
+
+.data OrdCand .indent Num .line Str .digits Num .delim Str ;
+
+.def finishOrdCand ( OrdCand -- ( Maybe Marker ) )
+  dup [ line>> ] [ digits>> ] bi [ 0 ] dip slice fromString
+  [ Just -> Just>>
+      { .start
+        dup indent>> .indent
+        dup digits>> inc .width
+        dup delim>> .delim
+        true .ordered
+        [ line>> ] [ digits>> inc ] bi skip .after } MarkerSpec makeMarker,
+    Nothing -> drop2 Nothing ] call
+;
+
+.def orderedMarker ( Num Str -- ( Maybe Marker ) )
+  dup countDigits
+  dup 1 9 between
+  [ dup2 charAt
+    [ Just -> Just>>
+        dup [ "." equal ] [ ")" equal ] bi or
+        [ OrdCand finishOrdCand ]
+        [ drop drop drop2 Nothing ]
+        if,
+      Nothing -> drop drop drop2 Nothing ] call ]
+  [ drop drop2 Nothing ]
+  if
+;
+
+.def parseMarker ( Str -- ( Maybe Marker ) )
+  dup isRule
+  [ drop Nothing ]
+  [ dup indentOf
+    dup 4 lt
+    [ swap over stripIndent
+      dup2 bulletMarker
+      [ Just -> [ drop2 ] dip,
+        Nothing -> drop orderedMarker ] call ]
+    [ drop2 Nothing ]
+    if ]
+  if
+;
+
+.def isListLine ( Str -- Bool ) parseMarker isNothing not ;
+
+' --------------------------------------------------------------------------------------------------
+' Plain paragraph line guard (shared with Table)
+.def plainLine ( Str -- Bool )
+  dup isBlank
+  [ drop false ]
+  [ dup isHeadingLine
+    [ drop false ]
+    [ dup isFenced
+      [ drop false ]
+      [ dup isRule
+        [ drop false ]
+        [ dup isQuote
+          [ drop false ]
+          [ isListLine not ]
+          if ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+' --------------------------------------------------------------------------------------------------
+' Fenced code block reader
+.def codeMore ( CodeRun -- Bool )
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ dup [ lines>> ] [ at>> ] bi lineOf
+    swap open>> [ ch>> ] [ len>> ] bi
+    isFenceClose not ]
+  [ drop false ]
+  if
+;
+
+.def codeStep ( CodeRun -- CodeRun ) dup at>> inc >>at ;
+
+.def codeNext ( CodeRun -- Num )
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ dup [ lines>> ] [ at>> ] bi lineOf
+    over open>> [ ch>> ] [ len>> ] bi
+    isFenceClose
+    [ at>> inc ]
+    [ at>> ]
+    if ]
+  [ at>> ]
+  if
+;
+
+.def codeFrom ( ( Array Str ) Num FenceOpen -- Read )
+  { .open
+    dup inc .at
+    .from
+    .lines } CodeRun
+  [ codeMore ] [ codeStep ] while
+  dup open>> indent>>
+  over [ lines>> ] [ from>> inc ] [ at>> ] tri arrSlice
+  swap [ stripIndent ] cons map "\n" joinWith
+  over open>> lang>> swap Fence
+  swap codeNext Read
+;
+
+' --------------------------------------------------------------------------------------------------
+' Indented code block reader (>= 4 columns)
+.def indCodeMore ( IndCodeRun -- Bool )
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ [ lines>> ] [ at>> ] bi lineOf
+    dup isBlank
+    [ drop true ]
+    [ indentOf 4 lt not ]
+    if ]
+  [ drop false ]
+  if
+;
+
+.def indCodeStep ( IndCodeRun -- IndCodeRun )
+  dup [ lines>> ] [ at>> ] bi lineOf
+  dup isBlank
+  [ drop dup blanks>> inc >>blanks dup at>> inc >>at ]
+  [ 4 stripIndent
+    over blanks>> "" replicate
+    [ over parts>> ] dip concat swap append >>parts
+    0 >>blanks
+    dup at>> inc >>at ]
+  if
+;
+
+.def indCodeFrom ( ( Array Str ) Num -- Read )
+  <> 0 IndCodeRun
+  [ indCodeMore ] [ indCodeStep ] while
+  [ parts>> "\n" joinWith Nothing swap Fence ] [ at>> ] bi Read
+;
+
+' --------------------------------------------------------------------------------------------------
+' Blockquote and GitHub Alert reader
+.def quoteMore ( QuoteRun -- Bool )
+  dup [ at>> ] [ lines>> size ] bi lt
+  [ [ lines>> ] [ at>> ] bi lineOf isQuote ]
+  [ drop false ]
+  if
+;
+
+.def quoteStep ( QuoteRun -- QuoteRun )
+  dup [ lines>> ] [ at>> ] bi lineOf quoteText "" fromMaybe
+  over parts>> swap append >>parts
+  dup at>> inc >>at
+;
+
+.def quoteFrom ( ( Map Str LinkDef ) ( Array Str ) Num -- Read )
+  <> QuoteRun
+  [ quoteMore ] [ quoteStep ] while
+  [ parts>> ] [ at>> ] bi
+  [ dup 0 index
+    [ Just -> Just>> parseAlertTag
+        [ Just -> Just>>
+            [ 1 over size arrSlice parseBlocksWith ] dip
+            swap Alert,
+          Nothing -> drop parseBlocksWith Quote ] call,
+      Nothing -> drop parseBlocksWith Quote ] call ] dip
+  Read
+;
+
+' --------------------------------------------------------------------------------------------------
+' Recursive GFM List reader (nested lists, blocks in items, tight/loose, task lists)
+.def updateItemFence ( ItemCollect Str -- ItemCollect )
+  over fenceCh>>
+  [ Just -> Just>>
+      pick fenceLen>> isFenceClose
+      [ Nothing >>fenceCh 0 >>fenceLen ]
+      [ ]
+      if,
+    Nothing -> drop
+      parseFenceOpen
+      [ Just -> Just>>
+          [ ch>> Just ] [ len>> ] bi
+          [ >>fenceCh ] dip >>fenceLen,
+        Nothing -> drop ] call ] call
+;
+
+.def itemCanLazyContinue ( ItemCollect Str -- Bool )
+  over blanks>> 0 equal
+  [ over parts>> dup size 0 gt
+    [ dup size dec lineOf isBlank not
+      [ nip plainLine ]
+      [ drop2 false ]
+      if ]
+    [ drop drop2 false ]
+    if ]
+  [ drop2 false ]
+  if
+;
+
+.def appendItemLine ( ItemCollect Str -- ItemCollect )
+  over blanks>> 0 gt
+  [ [ dup blanks>> "" replicate over parts>> swap concat ] dip append >>parts
+    0 >>blanks true >>hadInnerBlank ]
+  [ over parts>> swap append >>parts ]
+  if
+;
+
+.def itemCollectStep ( ItemCollect -- ItemCollect )
+  dup [ at>> ] [ lines>> size ] bi lt not
+  [ true >>done ]
+  [ dup [ lines>> ] [ at>> ] bi lineOf
+    dup isBlank
+    [ drop dup blanks>> inc >>blanks dup at>> inc >>at ]
+    [ dup indentOf pick contentIndent>> lt not
+      pick fenceCh>> isNothing not or
+      [ over contentIndent>> stripIndent
+        dup [ appendItemLine ] dip
+        updateItemFence
+        dup at>> inc >>at ]
+      [ dup2 itemCanLazyContinue
+        [ trim over parts>> swap append >>parts
+          dup at>> inc >>at ]
+        [ drop true >>done ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+.def collectItem ( ( Array Str ) Num Marker -- ItemRead )
+  [ inc ] dip
+  [ contentIndent>> ] [ rest>> <> swap append ] bi
+  0 false Nothing 0 false ItemCollect
+  [ done>> not ] [ itemCollectStep ] while
+  { dup parts>> .parts
+    dup at>> .next
+    dup hadInnerBlank>> .hadInnerBlank
+    blanks>> .trailingBlanks } ItemRead
+;
+
+.def stripTaskInPlain ( Str -- ( Maybe Bool ) Str )
+  dup "[ ] " startsWith
+  [ 4 skip false Just swap ]
+  [ dup "[ ]" equal
+    [ drop false Just "" ]
+    [ dup "[x] " startsWith over "[X] " startsWith or
+      [ 4 skip true Just swap ]
+      [ dup "[x]" equal over "[X]" equal or
+        [ drop true Just "" ]
+        [ Nothing swap ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+.def replaceFirstSpan ( ( Array Inline ) Str -- ( Array Inline ) )
+  [ 1 over size arrSlice ] dip
+  dup "" equal
+  [ drop ]
+  [ Plain prepend ]
+  if
+;
+
+.def extractTaskSpans ( ( Array Block ) ( Array Inline ) -- ListItem )
+  dup 0 index
+  [ Just -> Just>>
+      [ Plain -> Plain>> stripTaskInPlain
+          over isNothing
+          [ drop2 drop Nothing swap ListItem ]
+          [ [ swap ] dip replaceFirstSpan
+            Paragraph
+            [ [ 1 over size arrSlice ] dip swap ] dip
+            prepend ListItem ]
+          if,
+        _ -> drop drop Nothing swap ListItem ] call,
+    Nothing -> drop drop Nothing swap ListItem ] call
+;
+
+.def extractTask ( ( Array Block ) -- ListItem )
+  dup 0 index
+  [ Just -> Just>>
+      [ Paragraph -> Paragraph>> extractTaskSpans,
+        _ -> drop Nothing swap ListItem ] call,
+    Nothing -> drop Nothing swap ListItem ] call
+;
+
+.def sameListMarker ( ListRun Marker -- Bool )
+  dup ordered>> pick ordered>> equal
+  [ delim>> swap delim>> equal ]
+  [ drop2 false ]
+  if
+;
+
+.def applyItemRead ( ListRun ItemRead -- ListRun )
+  { dup hadInnerBlank>> pick loose>> or .loose
+    dup parts>> pick defs>> swap parseBlocksWith extractTask
+    pick items>> swap append .items
+    dup next>> .at
+    trailingBlanks>> .prevBlanks } >>
+;
+
+.def listStep ( ListRun -- ListRun )
+  dup [ at>> ] [ lines>> size ] bi lt not
+  [ true >>done ]
+  [ dup [ lines>> ] [ at>> ] bi lineOf parseMarker
+    [ Just -> Just>>
+        dup2 sameListMarker
+        [ over prevBlanks>> 0 gt
+          [ [ true >>loose ] dip ]
+          [ ]
+          if
+          over [ lines>> ] [ at>> ] bi rot collectItem
+          applyItemRead ]
+        [ drop true >>done ]
+        if,
+      Nothing -> drop true >>done ] call ]
+  if
+;
+
+.def listFrom ( ( Map Str LinkDef ) ( Array Str ) Num -- ( Maybe Read ) )
+  dup2 lineOf parseMarker
+  [ Just -> Just>>
+      ' stack: defs lines at marker
+      [ ordered>> ] [ delim>> ] [ start>> ] tri
+      false 0 <> false ListRun
+      [ done>> not ] [ listStep ] while
+      dup ordered>>
+      [ dup start>> OrderedList ]
+      [ BulletList ]
+      if
+      over loose>> not
+      pick items>> ListBlock
+      swap at>> Read Just,
+    Nothing -> drop drop drop2 Nothing ] call
+;
+
+' --------------------------------------------------------------------------------------------------
+' Paragraph (with Setext heading support and preserved newlines for hard breaks)
+.def paraStep ( ParaRun -- ParaRun )
+  dup [ at>> ] [ lines>> size ] bi lt not
+  [ true >>done ]
+  [ dup [ lines>> ] [ at>> ] bi lineOf
+    dup isBlank
+    [ drop true >>done ]
+    [ dup setextLevel
+      [ Just -> Just>> nip
+          over parts>> isEmpty not
+          [ Just >>setext dup at>> inc >>at true >>done ]
+          [ drop true >>done ]
+          if,
+        Nothing -> drop
+          over parts>> isEmpty not
+          [ over [ defs>> ] [ lines>> ] [ at>> ] tri isTableStart ]
+          [ false ]
+          if
+          [ drop true >>done ]
+          [ dup plainLine
+            [ over parts>> swap append >>parts
+              dup at>> inc >>at ]
+            [ drop true >>done ]
+            if ]
+          if ] call ]
+    if ]
+  if
+;
+
+.def paraFrom ( ( Map Str LinkDef ) ( Array Str ) Num -- Read )
+  <> Nothing false ParaRun
+  [ done>> not ] [ paraStep ] while
+  dup setext>>
+  [ Just -> Just>>
+      over [ defs>> ] [ parts>> [ trim ] map "\n" joinWith ] bi parseInlineWith
+      Heading swap at>> Read,
+    Nothing -> drop
+      dup [ defs>> ] [ parts>> "\n" joinWith ] bi parseInlineWith Paragraph
+      swap at>> Read ] call
+;
+
+' --------------------------------------------------------------------------------------------------
+' Core recursive block parser
+.def lineNow ( Doc -- Str ) [ lines>> ] [ at>> ] bi lineOf ;
+
+.def blankNow ( Doc -- Bool ) lineNow isBlank ;
+
+.def stepBlank ( Doc -- Doc ) dup at>> inc >>at ;
+
+.def skipBlock ( Block -- Bool )
+  Paragraph -> Paragraph>> isEmpty,
+  Quote -> Quote>> isEmpty,
+  _ -> drop false
+;
+
+.def keepBlock ( Doc Block -- Doc )
+  dup skipBlock
+  [ drop ]
+  [ over blocks>> swap append >>blocks ]
+  if
+;
+
+.def absorb ( Doc Read -- Doc )
+  [ block>> ] [ next>> ] bi
+  [ keepBlock ] dip >>at
+;
+
+.def held ( Doc Block -- Doc ) keepBlock dup at>> inc >>at ;
+
+.def readCode ( Doc FenceOpen -- Doc )
+  over [ lines>> ] [ at>> ] bi rot codeFrom absorb
+;
+
+.def readIndCode ( Doc -- Doc )
+  dup [ lines>> ] [ at>> ] bi indCodeFrom absorb
+;
+
+.def readQuote ( Doc -- Doc )
+  dup [ defs>> ] [ lines>> ] [ at>> ] tri quoteFrom absorb
+;
+
+.def readRest ( Doc -- Doc )
+  dup [ defs>> ] [ lines>> ] [ at>> ] tri listFrom
+  [ Just -> Just>> absorb,
+    Nothing -> drop
+      dup [ defs>> ] [ lines>> ] [ at>> ] tri [ plainLine ] unrot tableFrom
+      [ Just -> Just>> [ block>> ] [ next>> ] bi Read absorb,
+        Nothing -> drop
+          dup [ defs>> ] [ lines>> ] [ at>> ] tri paraFrom absorb ] call ] call
+;
+
+.def stepDoc ( Doc -- Doc )
+  dup blankNow
+  [ stepBlank ]
+  [ dup lineNow parseFenceOpen
+    [ Just -> Just>> readCode,
+      Nothing -> drop
+        dup lineNow indentOf 4 lt not
+        [ readIndCode ]
+        [ dup [ defs>> ] [ lineNow ] bi headingOf
+          [ Just -> Just>> held,
+            Nothing -> drop
+              dup lineNow isRule
+              [ Rule held ]
+              [ dup lineNow isQuote
+                [ readQuote ]
+                [ readRest ]
+                if ]
+              if ] call ]
+        if ] call ]
+  if
+;
+
+.def moreDoc ( Doc -- Bool ) [ at>> ] [ lines>> size ] bi lt ;
+
+.def parseBlocksWith ( ( Map Str LinkDef ) ( Array Str ) -- ( Array Block ) )
+  0 <> Doc
+  [ moreDoc ] [ stepDoc ] while
+  blocks>>
+;
+
+' --------------------------------------------------------------------------------------------------
+' Pass 1: Extract link reference definitions ([label]: url "title") and footnotes ([^label]: ...)
+.data RefDef .key Str .def_ LinkDef ;
+
+.def parseTitleStr ( Str -- ( Maybe Str ) )
+  trim
+  dup length 2 lt
+  [ drop Nothing ]
+  [ dup "\"" startsWith over "\"" endsWith and
+    [ 1 over length dec slice Just ]
+    [ dup "'" startsWith over "'" endsWith and
+      [ 1 over length dec slice Just ]
+      [ dup "(" startsWith over ")" endsWith and
+        [ 1 over length dec slice Just ]
+        [ drop Nothing ]
+        if ]
+      if ]
+    if ]
+  if
+;
+
+.def splitDestAndTitle ( Str -- ( Maybe LinkDef ) )
+  trim
+  dup "" equal
+  [ drop Nothing ]
+  [ dup "<" startsWith
+    [ dup ">" 1 foundAtStr
+      [ Just -> Just>>
+          dup2 [ 1 ] dip slice
+          [ inc skip trim ] dip
+          swap
+          dup "" equal
+          [ drop dup safeHref [ Nothing LinkDef Just ] [ drop Nothing ] if ]
+          [ parseTitleStr
+            [ Just -> Just>> over safeHref [ Just LinkDef Just ] [ drop2 Nothing ] if,
+              Nothing -> drop2 Nothing ] call ]
+          if,
+        Nothing -> drop2 Nothing ] call ]
+    [ dup firstSpacePos
+      [ Just -> Just>>
+          dup2 [ 0 ] dip slice
+          [ skip trim ] dip
+          swap
+          parseTitleStr
+          [ Just -> Just>> over safeHref [ Just LinkDef Just ] [ drop2 Nothing ] if,
+            Nothing -> drop2 Nothing ] call,
+        Nothing -> drop
+          dup safeHref [ Nothing LinkDef Just ] [ drop Nothing ] if ] call ]
+    if ]
+  if
+;
+
+.def foundAtStr ( Str Str Num -- ( Maybe Num ) )
+  rot over skip rot indexOf
+  [ Just -> Just>> add Just,
+    Nothing -> drop2 Nothing ] call
+;
+
+.def firstSpacePos ( Str -- ( Maybe Num ) )
+  dup " " indexOf
+  [ Just -> nip,
+    Nothing -> drop "\t" indexOf ] call
+;
+
+.def parseRefDefLine ( Str -- ( Maybe RefDef ) )
+  dup indentOf 4 lt
+  [ stripUpTo3
+    dup "[" startsWith over "[^" startsWith not and
+    [ dup "]:" indexOf
+      [ Just -> Just>>
+          dup2 [ 1 ] dip slice normalizeLabel
+          dup "" equal
+          [ drop drop2 Nothing ]
+          [ [ 2 add skip splitDestAndTitle ] dip
+            swap
+            [ Just -> Just>> RefDef Just,
+              Nothing -> drop2 Nothing ] call ]
+          if,
+        Nothing -> drop2 Nothing ] call ]
+    [ drop Nothing ]
+    if ]
+  [ drop Nothing ]
+  if
+;
+
+.data FootStart .label Str .rest Str ;
+
+.def validNoteLabel ( Str -- Bool )
+  dup "" notEqual
+  [ dup " " contains not
+    [ dup "\t" contains not
+      [ dup "[" contains not [ "]" contains not ] dip and ]
+      [ drop false ]
+      if ]
+    [ drop false ]
+    if ]
+  [ drop false ]
+  if
+;
+
+.def parseFootnoteStart ( Str -- ( Maybe FootStart ) )
+  dup indentOf 4 lt
+  [ stripUpTo3
+    "[^" stripPrefix
+    [ Just -> Just>>
+        dup "]:" indexOf
+        [ Just -> Just>>
+            dup2 [ 0 ] dip slice
+            dup validNoteLabel
+            [ [ 2 add skip trim ] dip swap FootStart Just ]
+            [ drop drop2 Nothing ]
+            if,
+          Nothing -> drop2 Nothing ] call,
+      Nothing -> drop Nothing ] call ]
+  [ drop Nothing ]
+  if
+;
+
+.def footCollectStep ( FootCollect -- FootCollect )
+  dup [ at>> ] [ lines>> size ] bi lt not
+  [ true >>done ]
+  [ dup [ lines>> ] [ at>> ] bi lineOf
+    dup isBlank
+    [ drop dup blanks>> inc >>blanks dup at>> inc >>at ]
+    [ dup indentOf 2 lt not
+      [ dup indentOf 4 lt [ 2 stripIndent ] [ 4 stripIndent ] if
+        over blanks>> 0 gt
+        [ over blanks>> "" replicate
+          [ over parts>> ] dip concat swap append >>parts
+          0 >>blanks ]
+        [ over parts>> swap append >>parts ]
+        if
+        dup at>> inc >>at ]
+      [ drop true >>done ]
+      if ]
+    if ]
+  if
+;
+
+.def collectFootnote ( ( Array Str ) Num FootStart -- RawFootnote Num )
+  [ inc ] dip
+  [ rest>> <> swap append ] [ label>> ] bi
+  [ 0 false FootCollect [ done>> not ] [ footCollectStep ] while
+    [ parts>> ] [ at>> ] bi ] dip
+  rot RawFootnote swap
+;
+
+.def preUpdateFence ( PreScan Str -- PreScan )
+  over fenceCh>>
+  [ Just -> Just>>
+      pick fenceLen>> isFenceClose
+      [ Nothing >>fenceCh 0 >>fenceLen ]
+      [ ]
+      if,
+    Nothing -> drop
+      parseFenceOpen
+      [ Just -> Just>>
+          [ ch>> Just ] [ len>> ] bi
+          [ >>fenceCh ] dip >>fenceLen,
+        Nothing -> drop ] call ] call
+;
+
+.def preStep ( PreScan -- PreScan )
+  dup [ lines>> ] [ at>> ] bi lineOf
+  over fenceCh>> isNothing not
+  [ dup [ over body>> swap append >>body ] dip
+    preUpdateFence
+    dup at>> inc >>at ]
+  [ dup parseFenceOpen isNothing not
+    [ dup [ over body>> swap append >>body ] dip
+      preUpdateFence
+      dup at>> inc >>at ]
+    [ dup parseFootnoteStart
+      [ Just -> Just>>
+          nip
+          over [ lines>> ] [ at>> ] bi rot collectFootnote
+          [ over rawNotes>> swap append >>rawNotes ] dip
+          >>at,
+        Nothing -> drop
+          dup parseRefDefLine
+          [ Just -> Just>>
+              nip
+              [ key>> ] [ def_>> ] bi
+              pick defs>> pick lookup isNothing
+              [ [ dup defs>> ] dip2 insert >>defs ]
+              [ drop2 ]
+              if
+              dup at>> inc >>at,
+            Nothing -> drop
+              over body>> swap append >>body
+              dup at>> inc >>at ] call ] call ]
+    if ]
+  if
+;
+
+.def buildFootnoteDef ( RawFootnote ( Map Str LinkDef ) -- FootnoteDef )
+  swap [ label>> ] [ parts>> ] bi
+  rot swap parseBlocksWith
+  FootnoteDef
+;
+
+'' Parses a GitHub Flavored Markdown document string into an array of Block values.
+..def parseMarkdown ( Str -- ( Array Block ) )
+  "\r\n" "\n" replaceAll
+  "\r" "\n" replaceAll
+  lines
+  0 emptyMap <> <> Nothing 0 PreScan
+  [ [ at>> ] [ lines>> size ] bi lt ]
+  [ preStep ]
+  while
+  dup [ defs>> ] [ body>> ] bi parseBlocksWith
+  over rawNotes>> isEmpty
+  [ nip ]
+  [ over [ rawNotes>> ] [ defs>> ] bi
+    [ buildFootnoteDef ] cons map Footnotes
+    append nip ]
+  if
+;

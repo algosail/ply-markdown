@@ -1,45 +1,71 @@
-'' Safe @plylang/dom renderer for parsed Markdown blocks and inline spans.
+'' Safe @plylang/dom renderer for GitHub Flavored Markdown blocks and inline spans.
 '' Never emits raw HTML strings: all text content is escaped by @plylang/dom.
 
-.use "@plylang/prelude" equal or concat map fold isEmpty ;
+.use "@plylang/prelude" equal notEqual or concat map fold isEmpty show ;
+.use "@plylang/maybe" Maybe Just Nothing ;
 .use "@plylang/arrays" zipWith ;
 .use "@plylang/strings" startsWith ;
 .use "@plylang/dom" Html render ;
-.use "@plylang/dom/Html"
-  div p h2 h3 h4 ul ol li pre code blockquote hr strong em ruby rt rp a span table thead tbody tr
-  th td attr text child children
+.use "@plylang/dom/Html" .H ;
+.use "@plylang/dom/Attr" .A ;
+.use "Ast"
+  Inline Plain Italic Strong Strike Code Link Image WikiLink Ruby FootnoteRef LineBreak
+  TableAlign ColDefault ColLeft ColCenter ColRight
+  ListKind BulletList OrderedList ListItem
+  AlertKind AlertNote AlertTip AlertImportant AlertWarning AlertCaution
+  FootnoteDef
+  Block Heading Paragraph ListBlock Quote Alert Fence Table Footnotes Rule
 ;
-.use "@plylang/dom/Attr" href rel target ;
-.use "Markdown"
-  Inline Plain Italic Strong Code Link WikiLink Ruby TableAlign ColDefault ColLeft ColCenter
-  ColRight Block Heading Paragraph ListBlock Quote Fence Table Rule parseMarkdown
-;
+.use "Block" parseMarkdown ;
 
 '' Default WikiLink renderer: renders the display label inside a plain <span>.
-..def defaultWikiLink ( Str Str -- ( Html Unit ) ) nip span swap text ;
+..def defaultWikiLink ( Str Str -- ( Html Unit ) ) nip H/span swap H/text ;
 
-.def linkNode ( ( Str Str -- ( Html Unit ) ) ( Array Inline ) Str -- ( Html Unit ) )
-  dup "https://" startsWith over "http://" startsWith or
-  [ a swap href "_blank" target "noopener noreferrer" rel ]
-  [ a swap href ]
-  if
-  unrot renderSpansInto
+.def maybeTitle ( ( Html Unit ) ( Maybe Str ) -- ( Html Unit ) )
+  Just -> Just>> A/titleAttr,
+  Nothing -> drop
+;
+
+.def linkNode ( ( Array Inline ) Str ( Maybe Str ) ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
+  [ [ dup "https://" startsWith over "http://" startsWith or
+      [ H/a swap A/href "_blank" A/target "noopener noreferrer" A/rel ]
+      [ H/a swap A/href ]
+      if ] dip
+    maybeTitle ] dip
+  rot renderSpansInto
+;
+
+.def imageNode ( Str Str ( Maybe Str ) -- ( Html Unit ) )
+  [ H/img swap A/src "alt" rot H/attr ] dip
+  maybeTitle
 ;
 
 .def rubyNode ( Str Str -- ( Html Unit ) )
-  [ ruby swap text rp "(" text child ] dip
-  rt swap text child
-  rp ")" text child
+  [ H/ruby swap H/text H/rp "(" H/text H/child ] dip
+  H/rt swap H/text H/child
+  H/rp ")" H/text H/child
+;
+
+.def footnoteRefNode ( Str -- ( Html Unit ) )
+  dup "#fn-" swap concat
+  over "fnref-" swap concat
+  H/a rot A/href swap A/idAttr
+  swap H/text
+  H/sup swap H/child
 ;
 
 .def appendSpan ( ( Html Unit ) Inline ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
-  Plain _ -> drop Plain>> text,
-  Italic _ -> [ Italic>> ] dip swap [ em ] dip2 renderSpansInto child,
-  Strong _ -> [ Strong>> ] dip swap [ strong ] dip2 renderSpansInto child,
-  Code _ -> drop Code>> code swap text child,
-  Link _ -> [ Link>> ] dip unrot linkNode child,
-  WikiLink _ -> [ WikiLink>> ] dip call child,
-  Ruby _ -> drop Ruby>> rubyNode child
+  Plain _ -> drop Plain>> H/text,
+  Italic _ -> [ Italic>> ] dip swap [ H/em ] dip2 renderSpansInto H/child,
+  Strong _ -> [ Strong>> ] dip swap [ H/strong ] dip2 renderSpansInto H/child,
+  Strike _ -> [ Strike>> ] dip swap [ H/del ] dip2 renderSpansInto H/child,
+  Code _ -> drop Code>> H/code swap H/text H/child,
+  Link _ -> [ Link>> ] dip linkNode H/child,
+  Image _ -> drop Image>> imageNode H/child,
+  WikiLink _ -> [ WikiLink>> ] dip call H/child,
+  Ruby _ -> drop Ruby>> rubyNode H/child,
+  FootnoteRef _ -> drop FootnoteRef>> footnoteRefNode H/child,
+  LineBreak _ -> drop2 H/br H/child
 ;
 
 '' Appends an array of Inline spans into an existing Html element using the given WikiLink renderer.
@@ -48,28 +74,92 @@
 ;
 
 .def headingTag ( Num -- ( Html Unit ) )
-  1 -> drop h2,
-  2 -> drop h3,
-  _ -> drop h4
+  1 -> drop H/h2,
+  2 -> drop H/h3,
+  3 -> drop H/h4,
+  4 -> drop H/h5,
+  _ -> drop H/h6
 ;
 
-.def appendListItem ( ( Html Unit ) ( Array Inline ) ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
-  swap [ li ] dip2 renderSpansInto child
+.def taskCheckbox ( ( Maybe Bool ) -- ( Maybe ( Html Unit ) ) )
+  Just -> Just>>
+    H/input A/typeCheckbox "disabled" true H/boolAttr
+    swap "checked" swap H/boolAttr Just,
+  Nothing -> drop Nothing
+;
+
+.def appendTightBlock ( ( Html Unit ) Block ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
+  Paragraph _ -> [ Paragraph>> ] dip swap renderSpansInto,
+  _ _ -> swap renderBlock H/child
+;
+
+.def appendItemBlocks ( ( Html Unit ) Bool ( Str Str -- ( Html Unit ) ) ( Array Block ) -- ( Html Unit ) )
+  rot
+  [ swap [ appendTightBlock ] cons [ swap ] dip fold ]
+  [ renderBlocksInto ]
+  if
+;
+
+.def appendListItem ( ( Html Unit ) ListItem Bool ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
+  [ H/li over checked>> taskCheckbox H/maybeChild ] dip2
+  [ [ blocks>> ] dip swap ] dip2
+  rot appendItemBlocks
+  H/child
+;
+
+.def renderListEl ( ListKind -- ( Html Unit ) )
+  BulletList -> drop H/ul,
+  OrderedList -> OrderedList>>
+    dup 1 equal
+    [ drop H/ol ]
+    [ show H/ol "start" rot H/attr ]
+    if
+;
+
+.def renderList ( ( Str Str -- ( Html Unit ) ) ListKind Bool ( Array ListItem ) -- ( Html Unit ) )
+  [ renderListEl ] dip2
+  [ rot ] dip
+  unrot
+  [ swap ] dip2
+  [ appendListItem ] cons cons
+  fold
+;
+
+.def alertSlug ( AlertKind -- Str )
+  AlertNote -> drop "note",
+  AlertTip -> drop "tip",
+  AlertImportant -> drop "important",
+  AlertWarning -> drop "warning",
+  AlertCaution -> drop "caution"
+;
+
+.def renderAlert ( ( Str Str -- ( Html Unit ) ) AlertKind ( Array Block ) -- ( Html Unit ) )
+  [ alertSlug dup "markdown-alert markdown-alert-" swap concat
+    H/div swap A/classAttr "data-alert" rot H/attr ] dip
+  rot swap renderBlocksInto
+;
+
+.def renderFence ( ( Maybe Str ) Str -- ( Html Unit ) )
+  swap
+  [ Just -> Just>> "language-" swap concat H/code swap A/classAttr,
+    Nothing -> drop H/code ] call
+  swap H/text
+  H/pre swap H/child
 ;
 
 .def alignStyle ( ( Html Unit ) TableAlign -- ( Html Unit ) )
   ColDefault -> drop,
-  ColLeft -> drop "style" "text-align:left" attr,
-  ColCenter -> drop "style" "text-align:center" attr,
-  ColRight -> drop "style" "text-align:right" attr
+  ColLeft -> drop "style" "text-align:left" H/attr,
+  ColCenter -> drop "style" "text-align:center" H/attr,
+  ColRight -> drop "style" "text-align:right" H/attr
 ;
 
 .def headerCell ( ( Array Inline ) TableAlign ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
-  swap th swap alignStyle unrot swap renderSpansInto
+  swap H/th swap alignStyle unrot swap renderSpansInto
 ;
 
 .def dataCell ( ( Array Inline ) TableAlign ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
-  swap td swap alignStyle unrot swap renderSpansInto
+  swap H/td swap alignStyle unrot swap renderSpansInto
 ;
 
 .def renderHeaderRow (
@@ -79,7 +169,7 @@
   -- ( Html Unit )
 )
   rot [ headerCell ] cons zipWith
-  tr swap children
+  H/tr swap H/children
 ;
 
 .def renderBodyRow (
@@ -89,7 +179,7 @@
   -- ( Html Unit )
 )
   [ dataCell ] cons zipWith
-  tr swap children
+  H/tr swap H/children
 ;
 
 .def appendBodyRows (
@@ -102,7 +192,7 @@
   dup isEmpty
   [ drop drop2 ]
   [ [ [ [ renderBodyRow ] cons ] dip swap cons ] dip
-    swap map tbody swap children child ]
+    swap map H/tbody swap H/children H/child ]
   if
 ;
 
@@ -113,23 +203,37 @@
   ( Array ( Array ( Array Inline ) ) )
   -- ( Html Unit )
 )
-  [ pick rot pick renderHeaderRow thead swap child table swap child unrot ] dip
+  [ pick rot pick renderHeaderRow H/thead swap H/child H/table swap H/child unrot ] dip
   appendBodyRows
+;
+
+.def renderFootnoteItem ( ( Str Str -- ( Html Unit ) ) FootnoteDef -- ( Html Unit ) )
+  [ label>> "fn-" swap concat H/li swap A/idAttr ] [ blocks>> ] bi
+  [ swap ] dip
+  renderBlocksInto
+;
+
+.def renderFootnotes ( ( Str Str -- ( Html Unit ) ) ( Array FootnoteDef ) -- ( Html Unit ) )
+  swap [ swap renderFootnoteItem ] cons map
+  H/ol swap H/children
+  H/section "footnotes" A/classAttr swap H/child
 ;
 
 '' Renders a single Markdown Block into an Html element using the given WikiLink renderer.
 ..def renderBlock ( ( Str Str -- ( Html Unit ) ) Block -- ( Html Unit ) )
   Heading -> Heading>> [ headingTag ] dip rot swap renderSpansInto,
-  Paragraph -> Paragraph>> [ p ] dip2 renderSpansInto,
-  ListBlock -> ListBlock>> [ [ ol ] [ ul ] if ] dip rot [ appendListItem ] cons [ swap ] dip fold,
-  Quote -> Quote>> [ blockquote ] dip2 renderBlocksInto,
-  Fence -> Fence>> nip code swap text pre swap child nip,
+  Paragraph -> Paragraph>> [ H/p ] dip2 renderSpansInto,
+  ListBlock -> ListBlock>> renderList,
+  Quote -> Quote>> [ H/blockquote ] dip2 renderBlocksInto,
+  Alert -> Alert>> renderAlert,
+  Fence -> Fence>> renderFence nip,
   Table -> Table>> renderTable,
-  Rule -> drop2 hr
+  Footnotes -> Footnotes>> renderFootnotes,
+  Rule -> drop2 H/hr
 ;
 
 .def appendBlock ( ( Html Unit ) Block ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
-  swap renderBlock child
+  swap renderBlock H/child
 ;
 
 '' Appends an array of parsed Markdown blocks into an existing Html container.
@@ -144,7 +248,7 @@
 
 '' Parses and renders Markdown into a <div> using a custom WikiLink renderer.
 ..def renderMarkdownWith ( ( Str Str -- ( Html Unit ) ) Str -- ( Html Unit ) )
-  [ div ] dip2 renderMarkdownInto
+  [ H/div ] dip2 renderMarkdownInto
 ;
 
 '' Parses and renders Markdown into a <div> using the default plain-text WikiLink renderer.
@@ -152,53 +256,52 @@
 
 ' --------------------------------------------------------------------------------------------------
 ' Checks
-.example "htmlHeadingAndPara" < "<div><h2>Hello</h2><p>Use <strong>Ply</strong> and <code>map</code>.</p></div>" >
+.test "htmlHeadingAndPara" < "<div><h2>Hello</h2><p>Use <strong>Ply</strong> and <code>map</code>.</p></div>" >
   "# Hello\n\nUse **Ply** and `map`." renderMarkdown render
 ;
 
-.example "htmlExternalLink" < "<div><p><a href=\"https://example.com\" target=\"_blank\" rel=\"noopener noreferrer\">site</a></p></div>" >
+.test "htmlExternalLink" < "<div><p><a href=\"https://example.com\" target=\"_blank\" rel=\"noopener noreferrer\">site</a></p></div>" >
   "[site](https://example.com)" renderMarkdown render
 ;
 
-.example "htmlCustomWiki" < "<div><p>See <a href=\"/w/rust\">Rust</a></p></div>" >
-  [ [ "/w/" swap concat a swap href ] dip text ]
+.test "htmlCustomWiki" < "<div><p>See <a href=\"/w/rust\">Rust</a></p></div>" >
+  [ [ "/w/" swap concat H/a swap A/href ] dip H/text ]
   "See [[rust|Rust]]" renderMarkdownWith render
 ;
 
-.example "htmlListsQuoteRule" < "<div><ol><li>One</li><li>Two</li></ol><blockquote><p>Hi</p></blockquote><hr></div>" >
-  "1. One\n2. Two\n\n> Hi\n\n---" renderMarkdown render
+.test "htmlNestedList" < "<div><ul><li><strong>Outer</strong><ul><li>Sub 1</li><li>Sub 2</li></ul></li><li>Second<blockquote><p>Note</p></blockquote></li></ul></div>" >
+  "- **Outer**\n  - Sub 1\n  - Sub 2\n- Second\n  > Note" renderMarkdown render
 ;
 
-.example "htmlTableAligned" < "<div><table><thead><tr><th style=\"text-align:left\">Name</th><th style=\"text-align:center\">Kind</th><th style=\"text-align:right\">Score</th></tr></thead><tbody><tr><td style=\"text-align:left\"><strong>Ply</strong></td><td style=\"text-align:center\"><code>lang</code></td><td style=\"text-align:right\">100</td></tr></tbody></table></div>" >
+.test "htmlOrderedStartAndTaskList" < "<div><ol start=\"3\"><li>Three</li><li>Four</li></ol><ul><li><input type=\"checkbox\" disabled=\"\">Todo</li><li><input type=\"checkbox\" disabled=\"\" checked=\"\">Done</li></ul></div>" >
+  "3. Three\n4. Four\n\n- [ ] Todo\n- [x] Done" renderMarkdown render
+;
+
+.test "htmlLooseList" < "<div><ul><li><p>First</p></li><li><p>Second</p></li></ul></div>" >
+  "- First\n\n- Second" renderMarkdown render
+;
+
+.test "htmlStrikeBreakImageAndFenceLang" < "<div><p><del>old</del><br><img src=\"/a.png\" alt=\"pic\" title=\"Pic\"></p><pre><code class=\"language-rust\">let x = 1;</code></pre></div>" >
+  "~~old~~  \n![pic](/a.png \"Pic\")\n\n```rust\nlet x = 1;\n```" renderMarkdown render
+;
+
+.test "htmlAlertAndFootnotes" < "<div><div class=\"markdown-alert markdown-alert-tip\" data-alert=\"tip\"><p>Use <em>GFM</em><sup><a href=\"#fn-1\" id=\"fnref-1\">1</a></sup></p></div><section class=\"footnotes\"><ol><li id=\"fn-1\"><p>GitHub Flavored Markdown</p></li></ol></section></div>" >
+  "> [!TIP]\n> Use _GFM_[^1]\n\n[^1]: GitHub Flavored Markdown" renderMarkdown render
+;
+
+.test "htmlTableAligned" < "<div><table><thead><tr><th style=\"text-align:left\">Name</th><th style=\"text-align:center\">Kind</th><th style=\"text-align:right\">Score</th></tr></thead><tbody><tr><td style=\"text-align:left\"><strong>Ply</strong></td><td style=\"text-align:center\"><code>lang</code></td><td style=\"text-align:right\">100</td></tr></tbody></table></div>" >
   "| Name | Kind | Score |\n| :--- | :---: | ---: |\n| **Ply** | `lang` | 100 |" renderMarkdown
   render
 ;
 
-.example "htmlTableHeaderOnly" < "<div><table><thead><tr><th>A</th><th>B</th></tr></thead></table></div>" >
-  "| A | B |\n| - | - |" renderMarkdown render
+.test "htmlRubyInsideNestedListAndQuote" < "<div><blockquote><p><strong>Ответы:</strong></p><ol><li><strong>この</strong> — <ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby><ul><li><ruby>読<rp>(</rp><rt>よ</rt><rp>)</rp></ruby>む</li></ul></li></ol></blockquote></div>" >
+  "> **Ответы:**\n> 1. **この** — {本|ほん}\n>    - {読|よ}む" renderMarkdown render
 ;
 
-.example "htmlTableWikiAndEscape" < "<div><table><thead><tr><th>Topic</th><th>Note</th></tr></thead><tbody><tr><td><a href=\"/w/rust\">Rust</a></td><td>&lt;safe&gt;</td></tr></tbody></table></div>" >
-  [ [ "/w/" swap concat a swap href ] dip text ]
-  "| Topic | Note |\n| --- | --- |\n| [[rust|Rust]] | <safe> |" renderMarkdownWith render
+.test "htmlShimishiNestedGrammarList" < "<div><ul><li><strong>Два разных действующих лица!</strong><ul><li>подлежащее (<strong>は / が</strong>)</li><li>человек с <strong>に</strong></li></ul></li><li><strong>Сравнение:</strong><ul><li><em><ruby>健太<rp>(</rp><rt>けんた</rt><rp>)</rp></ruby>が調べてくれた。</em></li></ul></li></ul></div>" >
+  "- **Два разных действующих лица!**\n  - подлежащее (**は / が**)\n  - человек с **に**\n- **Сравнение:**\n  - *{健太|けんた}が調べてくれた。*" renderMarkdown render
 ;
 
-.example "htmlRuby" < "<div><p><ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby>を読む</p></div>" >
-  "{本|ほん}を読む" renderMarkdown render
-;
-
-.example "htmlRubyInTableAndEscaped" < "<div><table><thead><tr><th>Kanji</th><th>Reading</th></tr></thead><tbody><tr><td><ruby>日本語<rp>(</rp><rt>にほんご</rt><rp>)</rp></ruby></td><td><ruby>&lt;x&gt;<rp>(</rp><rt>y</rt><rp>)</rp></ruby></td></tr></tbody></table></div>" >
-  "| Kanji | Reading |\n| --- | --- |\n| {日本語|にほんご} | {<x>|y} |" renderMarkdown render
-;
-
-.example "htmlRubyInsideBoldItalicLink" < "<div><p><strong><ruby>分<rp>(</rp><rt>わ</rt><rp>)</rp></ruby>ける</strong> <em><ruby>上手<rp>(</rp><rt>じょうず</rt><rp>)</rp></ruby></em> <a href=\"/w/hon\"><ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby></a></p></div>" >
-  "**{分|わ}ける** *{上手|じょうず}* [{本|ほん}](/w/hon)" renderMarkdown render
-;
-
-.example "htmlQuoteWithListAndRuby" < "<div><blockquote><p><strong>Ответы:</strong></p><ol><li><strong>この</strong> — <ruby>本<rp>(</rp><rt>ほん</rt><rp>)</rp></ruby></li><li><strong>あの</strong> — <ruby>山<rp>(</rp><rt>やま</rt><rp>)</rp></ruby></li></ol></blockquote></div>" >
-  "> **Ответы:**\n> 1. **この** — {本|ほん}\n> 2. **あの** — {山|やま}" renderMarkdown render
-;
-
-.example "htmlBoldInsideItalic" < "<div><p><em>デパート<strong>へ</strong> いきます</em></p></div>" >
-  "*デパート**へ** いきます*" renderMarkdown render
+.test "htmlListItemWithCodeAndTable" < "<div><ul><li><p>Example:</p><pre><code class=\"language-js\">1 + 2</code></pre><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table></li></ul></div>" >
+  "- Example:\n\n  ```js\n  1 + 2\n  ```\n\n  | A | B |\n  | - | - |\n  | 1 | 2 |" renderMarkdown render
 ;
