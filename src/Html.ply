@@ -101,7 +101,7 @@
 ;
 
 .def appendListItem ( ( Html Unit ) ListItem Bool ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
-  [ H/li over checked>> taskCheckbox H/maybeChild ] dip2
+  [ H/li over checked>> taskCheckbox H/child ] dip2
   [ [ blocks>> ] dip swap ] dip2
   rot appendItemBlocks
   H/child
@@ -182,7 +182,7 @@
   -- ( Html Unit )
 )
   rot [ headerCell ] cons zipWith
-  H/tr swap H/children
+  H/tr swap H/child
 ;
 
 .def renderBodyRow (
@@ -192,7 +192,7 @@
   -- ( Html Unit )
 )
   [ dataCell ] cons zipWith
-  H/tr swap H/children
+  H/tr swap H/child
 ;
 
 .def appendBodyRows (
@@ -205,7 +205,7 @@
   dup isEmpty
   [ drop drop2 ]
   [ [ [ [ renderBodyRow ] cons ] dip swap cons ] dip
-    swap map H/tbody swap H/children H/child ]
+    swap map H/tbody swap H/child H/child ]
   if
 ;
 
@@ -228,7 +228,7 @@
 
 .def renderFootnotes ( ( Str Str -- ( Html Unit ) ) ( Array FootnoteDef ) -- ( Html Unit ) )
   swap [ swap renderFootnoteItem ] cons map
-  H/ol swap H/children
+  H/ol swap H/child
   H/section "footnotes" A/classAttr swap H/child
 ;
 
