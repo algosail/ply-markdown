@@ -6,6 +6,7 @@
 .use "@plylang/arrays" zipWith ;
 .use "@plylang/strings" startsWith ;
 .use "@plylang/dom" Html render ;
+.use "@plylang/dom" .D ;
 .use "@plylang/dom/Html" .H ;
 .use "@plylang/dom/Attr" .A ;
 .use "Ast"
@@ -19,7 +20,7 @@
 .use "Block" parseMarkdown ;
 
 '' Default WikiLink renderer: renders the display label inside a plain <span>.
-..def defaultWikiLink ( Str Str -- ( Html Unit ) ) nip H/span swap H/text ;
+..def defaultWikiLink ( Str Str -- ( Html Unit ) ) nip H/span swap D/text ;
 
 .def maybeTitle ( ( Html Unit ) ( Maybe Str ) -- ( Html Unit ) )
   Just -> Just>> A/titleAttr,
@@ -36,36 +37,36 @@
 ;
 
 .def imageNode ( Str Str ( Maybe Str ) -- ( Html Unit ) )
-  [ H/img swap A/src "alt" rot H/attr ] dip
+  [ H/img swap A/src "alt" rot A/attr ] dip
   maybeTitle
 ;
 
 .def rubyNode ( Str Str -- ( Html Unit ) )
-  [ H/ruby swap H/text H/rp "(" H/text H/child ] dip
-  H/rt swap H/text H/child
-  H/rp ")" H/text H/child
+  [ H/ruby swap D/text H/rp "(" D/text D/child ] dip
+  H/rt swap D/text D/child
+  H/rp ")" D/text D/child
 ;
 
 .def footnoteRefNode ( Str -- ( Html Unit ) )
   dup "#fn-" swap concat
   over "fnref-" swap concat
   H/a rot A/href swap A/idAttr
-  swap H/text
-  H/sup swap H/child
+  swap D/text
+  H/sup swap D/child
 ;
 
 .def appendSpan ( ( Html Unit ) Inline ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
-  Plain _ -> drop Plain>> H/text,
-  Italic _ -> [ Italic>> ] dip swap [ H/em ] dip2 renderSpansInto H/child,
-  Strong _ -> [ Strong>> ] dip swap [ H/strong ] dip2 renderSpansInto H/child,
-  Strike _ -> [ Strike>> ] dip swap [ H/del ] dip2 renderSpansInto H/child,
-  Code _ -> drop Code>> H/code swap H/text H/child,
-  Link _ -> [ Link>> ] dip linkNode H/child,
-  Image _ -> drop Image>> imageNode H/child,
-  WikiLink _ -> [ WikiLink>> ] dip call H/child,
-  Ruby _ -> drop Ruby>> rubyNode H/child,
-  FootnoteRef _ -> drop FootnoteRef>> footnoteRefNode H/child,
-  LineBreak _ -> drop2 H/br H/child
+  Plain _ -> drop Plain>> D/text,
+  Italic _ -> [ Italic>> ] dip swap [ H/em ] dip2 renderSpansInto D/child,
+  Strong _ -> [ Strong>> ] dip swap [ H/strong ] dip2 renderSpansInto D/child,
+  Strike _ -> [ Strike>> ] dip swap [ H/del ] dip2 renderSpansInto D/child,
+  Code _ -> drop Code>> H/code swap D/text D/child,
+  Link _ -> [ Link>> ] dip linkNode D/child,
+  Image _ -> drop Image>> imageNode D/child,
+  WikiLink _ -> [ WikiLink>> ] dip call D/child,
+  Ruby _ -> drop Ruby>> rubyNode D/child,
+  FootnoteRef _ -> drop FootnoteRef>> footnoteRefNode D/child,
+  LineBreak _ -> drop2 H/br D/child
 ;
 
 '' Appends an array of Inline spans into an existing Html element using the given WikiLink renderer.
@@ -83,14 +84,14 @@
 
 .def taskCheckbox ( ( Maybe Bool ) -- ( Maybe ( Html Unit ) ) )
   Just -> Just>>
-    H/input A/typeCheckbox "disabled" true H/attr
-    swap "checked" swap H/attr Just,
+    H/input A/typeCheckbox "disabled" true A/attr
+    swap "checked" swap A/attr Just,
   Nothing -> drop Nothing
 ;
 
 .def appendTightBlock ( ( Html Unit ) Block ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
   Paragraph _ -> [ Paragraph>> ] dip swap renderSpansInto,
-  _ _ -> swap renderBlock H/child
+  _ _ -> swap renderBlock D/child
 ;
 
 .def appendItemBlocks ( ( Html Unit ) Bool ( Str Str -- ( Html Unit ) ) ( Array Block ) -- ( Html Unit ) )
@@ -101,10 +102,10 @@
 ;
 
 .def appendListItem ( ( Html Unit ) ListItem Bool ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
-  [ H/li over checked>> taskCheckbox H/child ] dip2
+  [ H/li over checked>> taskCheckbox D/child ] dip2
   [ [ blocks>> ] dip swap ] dip2
   rot appendItemBlocks
-  H/child
+  D/child
 ;
 
 .def renderListEl ( ListKind -- ( Html Unit ) )
@@ -112,7 +113,7 @@
   OrderedList -> OrderedList>>
     dup 1 equal
     [ drop H/ol ]
-    [ show H/ol "start" rot H/attr ]
+    [ show H/ol "start" rot A/attr ]
     if
 ;
 
@@ -135,7 +136,7 @@
 
 .def renderAlert ( ( Str Str -- ( Html Unit ) ) AlertKind ( Array Block ) -- ( Html Unit ) )
   [ alertSlug dup "markdown-alert markdown-alert-" swap concat
-    H/div swap A/classAttr "data-alert" rot H/attr ] dip
+    H/div swap A/classAttr "data-alert" rot A/attr ] dip
   rot swap renderBlocksInto
 ;
 
@@ -146,8 +147,8 @@
   ( Array Block )
   -- ( Html Unit )
 )
-  [ [ H/details "open" rot H/attr ] dip
-    [ Just -> Just>> pick H/summary swap rot renderSpansInto H/child,
+  [ [ H/details "open" rot A/attr ] dip
+    [ Just -> Just>> pick H/summary swap rot renderSpansInto D/child,
       Nothing -> drop ] call ] dip
   [ swap ] dip renderBlocksInto
 ;
@@ -156,15 +157,15 @@
   swap
   [ Just -> Just>> "language-" swap concat H/code swap A/classAttr,
     Nothing -> drop H/code ] call
-  swap H/text
-  H/pre swap H/child
+  swap D/text
+  H/pre swap D/child
 ;
 
 .def alignStyle ( ( Html Unit ) TableAlign -- ( Html Unit ) )
   ColDefault -> drop,
-  ColLeft -> drop "style" "text-align:left" H/attr,
-  ColCenter -> drop "style" "text-align:center" H/attr,
-  ColRight -> drop "style" "text-align:right" H/attr
+  ColLeft -> drop "style" "text-align:left" A/attr,
+  ColCenter -> drop "style" "text-align:center" A/attr,
+  ColRight -> drop "style" "text-align:right" A/attr
 ;
 
 .def headerCell ( ( Array Inline ) TableAlign ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
@@ -182,7 +183,7 @@
   -- ( Html Unit )
 )
   rot [ headerCell ] cons zipWith
-  H/tr swap H/child
+  H/tr swap D/child
 ;
 
 .def renderBodyRow (
@@ -192,7 +193,7 @@
   -- ( Html Unit )
 )
   [ dataCell ] cons zipWith
-  H/tr swap H/child
+  H/tr swap D/child
 ;
 
 .def appendBodyRows (
@@ -205,7 +206,7 @@
   dup isEmpty
   [ drop drop2 ]
   [ [ [ [ renderBodyRow ] cons ] dip swap cons ] dip
-    swap map H/tbody swap H/child H/child ]
+    swap map H/tbody swap D/child D/child ]
   if
 ;
 
@@ -216,7 +217,7 @@
   ( Array ( Array ( Array Inline ) ) )
   -- ( Html Unit )
 )
-  [ pick rot pick renderHeaderRow H/thead swap H/child H/table swap H/child unrot ] dip
+  [ pick rot pick renderHeaderRow H/thead swap D/child H/table swap D/child unrot ] dip
   appendBodyRows
 ;
 
@@ -228,8 +229,8 @@
 
 .def renderFootnotes ( ( Str Str -- ( Html Unit ) ) ( Array FootnoteDef ) -- ( Html Unit ) )
   swap [ swap renderFootnoteItem ] cons map
-  H/ol swap H/child
-  H/section "footnotes" A/classAttr swap H/child
+  H/ol swap D/child
+  H/section "footnotes" A/classAttr swap D/child
 ;
 
 '' Renders a single Markdown Block into an Html element using the given WikiLink renderer.
@@ -247,7 +248,7 @@
 ;
 
 .def appendBlock ( ( Html Unit ) Block ( Str Str -- ( Html Unit ) ) -- ( Html Unit ) )
-  swap renderBlock H/child
+  swap renderBlock D/child
 ;
 
 '' Appends an array of parsed Markdown blocks into an existing Html container.
@@ -279,7 +280,7 @@
 ;
 
 .test "htmlCustomWiki" < "<div><p>See <a href=\"/w/rust\">Rust</a></p></div>" >
-  [ [ "/w/" swap concat H/a swap A/href ] dip H/text ]
+  [ [ "/w/" swap concat H/a swap A/href ] dip D/text ]
   "See [[rust|Rust]]" renderMarkdownWith render
 ;
 
